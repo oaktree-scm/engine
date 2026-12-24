@@ -502,13 +502,6 @@ impl TreeManifestEngine {
         Ok(None)
     }
 
-    pub fn enumerate_all(
-        cas: &SegmentCas,
-        root_tree_id: &ObjectId,
-    ) -> Result<BTreeMap<RepoPath, FileEntry>, DeriveError> {
-        Self::enumerate(cas, root_tree_id, &View::default())
-    }
-
     pub fn enumerate(
         cas: &SegmentCas,
         root_tree_id: &ObjectId,

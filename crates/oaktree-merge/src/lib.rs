@@ -175,7 +175,7 @@ mod tests {
             .get_ref("acme/monorepo", "heads/main")?
             .expect("main tip exists");
         let final_tree = engine.derive_tree_manifest(&final_tip)?;
-        let all_files = TreeManifestEngine::enumerate_all(engine.cas(), &final_tree)?;
+        let all_files = TreeManifestEngine::enumerate(engine.cas(), &final_tree, &oaktree_derive::View::default())?;
         assert_eq!(all_files.len(), 33);
         assert_eq!(
             engine.catalog().read_oplog("acme/monorepo", 0, 100)?.len(),

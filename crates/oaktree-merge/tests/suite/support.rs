@@ -112,7 +112,7 @@ impl Fixture {
 
     pub fn files(&self, changeset: &ObjectId) -> TestResult<Files> {
         let tree = self.engine.derive_tree_manifest(changeset)?;
-        TreeManifestEngine::enumerate_all(self.engine.cas(), &tree)?
+        TreeManifestEngine::enumerate(self.engine.cas(), &tree, &oaktree_derive::View::default())?
             .into_iter()
             .map(|(path, file)| {
                 let bytes = self.engine.cas().get_blob_bytes(&file.blob_id)?;
