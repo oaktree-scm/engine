@@ -1,0 +1,24 @@
+[package]
+name = "oaktree-mount"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dashmap = { workspace = true }
+fuser = { workspace = true }
+oaktree-core = { path = "../oaktree-core" }
+oaktree-crypto = { path = "../oaktree-crypto" }
+oaktree-derive = { path = "../oaktree-derive" }
+oaktree-storage = { path = "../oaktree-storage" }
+rustix = { workspace = true, features = ["fs", "net", "process"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
