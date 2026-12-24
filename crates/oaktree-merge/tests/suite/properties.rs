@@ -1,8 +1,11 @@
-use crate::support::{Edit, Fixture};
+use crate::support::{Edit, Fixture, TestResult};
 use oaktree_core::{FileMode, FileMutation, RepoPath};
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
 use oaktree_derive::{DeriveError, FileEntry, TreeManifestEngine, TreeStager};
-use oaktree_merge::{TextMergeOptions, TextMergeResult, merge_text_three_way_opts};
+use oaktree_merge::{
+    MergeOutcome, PathConflict, TextMergeOptions, TextMergeResult, ThreeWayMerger,
+    merge_text_three_way_opts,
+};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,6 +43,79 @@ fn the_order_of_the_sides_does_not_change_a_merge() {
     for other in [&b"zero\r\x83\none\r\nt"[..], b"zero\none\r\ntwo\r\n", b"zero\r\none\r\ntwo\r\n"] {
         assert_eq!(merged(base, windows, other), merged(base, other, windows));
     }
+}
+
+type State = Option<(usize, FileMode)>;
+
+fn is_kept(base: State, side: State, merged: State) -> bool {
+    match (side, merged) {
+        (None, merged) => merged.is_none(),
+        (Some(_), None) => false,
+        (Some((text, mode)), Some((merged_text, merged_mode))) => {
+            let (was_text, was_mode) = (base.map(|b| b.0), base.map(|b| b.1));
+            let is_a_link = [mode, merged_mode].contains(&FileMode::Symlink);
+            (was_text == Some(text) || text == merged_text)
+                && (was_mode == Some(mode) || mode == merged_mode)
+                && (!is_a_link || (text, mode) == (merged_text, merged_mode) || base == side)
+        }
+    }
+}
+
+#[test]
+fn a_merge_keeps_both_changes_whole_or_asks_for_every_mix_of_file_states() -> TestResult {
+    let fx = Fixture::new()?;
+    let mut stager = TreeStager::new(fx.engine.cas());
+    let blobs: Vec<ObjectId> =
+        ["a\n", "b\n", "c\n"].iter().map(|text| stager.stage_blob(text.as_bytes().to_vec())).collect();
+    let mut states: Vec<State> = vec![None];
+    for mode in [FileMode::Regular, FileMode::Executable, FileMode::Symlink] {
+        states.extend((0..blobs.len()).map(|text| Some((text, mode))));
+    }
+    let mut mixes = Vec::new();
+    for base in &states {
+        for ours in &states {
+            mixes.extend(states.iter().map(|theirs| [*base, *ours, *theirs]));
+        }
+    }
+    let mut trees = Vec::new();
+    for side in 0..3 {
+        let mut files = BTreeMap::new();
+        for (number, mix) in mixes.iter().enumerate() {
+            if let Some((text, mode)) = mix[side] {
+                let file = FileMutation::Upsert { blob_id: blobs[text], mode, size: 2 };
+                files.insert(RepoPath::new(format!("f{number}"))?, file);
+            }
+        }
+        trees.push(stager.apply(None, &files)?);
+    }
+    let outcome = ThreeWayMerger::merge_trees(&mut stager, Some(&trees[0]), &trees[1], &trees[2], None)?;
+    let MergeOutcome::Conflicted { conflicts, clean_mutations_from_ours: clean, .. } = outcome else {
+        return Err("every mix merged".into());
+    };
+    let asked: BTreeSet<&RepoPath> = conflicts.iter().map(PathConflict::path).collect();
+    let mut merged = 0;
+    for (number, [base, ours, theirs]) in mixes.into_iter().enumerate() {
+        let path = RepoPath::new(format!("f{number}"))?;
+        let told = format!("base {base:?}, ours {ours:?}, theirs {theirs:?}");
+        if asked.contains(&path) {
+            assert!(ours != theirs && base != ours && base != theirs, "asked for nothing: {told}");
+            continue;
+        }
+        let result = match clean.get(&path) {
+            None => ours,
+            Some(FileMutation::Delete) => None,
+            Some(FileMutation::Upsert { blob_id, mode, .. }) => {
+                blobs.iter().position(|blob| blob == blob_id).map(|text| (text, *mode))
+            }
+            Some(other) => return Err(format!("{told}: became {other:?}").into()),
+        };
+        let is_whole = (base == ours || is_kept(base, ours, result))
+            && (base == theirs || is_kept(base, theirs, result));
+        assert!(is_whole, "{told}: became {result:?}");
+        merged += 1;
+    }
+    assert!(merged > 300, "only {merged} merged");
+    Ok(())
 }
 
 fn apply_to_model(tree: &FlatTree, edits: &BTreeMap<String, Option<u8>>) -> Option<FlatTree> {

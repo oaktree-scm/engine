@@ -178,6 +178,12 @@ pub fn merge_entry(
             theirs_mode: t.mode,
         }));
     };
+    let unmergeable =
+        EntryMerge::Conflict(PathConflict::BinaryOrSymlinkConflict { path: path.clone() });
+    let modes = [Some(o.mode), Some(t.mode), base.map(|b| b.mode)];
+    if modes.contains(&Some(FileMode::Symlink)) {
+        return Ok(unmergeable);
+    }
     let base_blob = base.map(|b| b.blob_id);
     if o.blob_id == t.blob_id || base_blob == Some(t.blob_id) {
         return Ok(EntryMerge::Take(upsert(FileEntry { mode, ..o })));
@@ -185,11 +191,7 @@ pub fn merge_entry(
     if base_blob == Some(o.blob_id) {
         return Ok(EntryMerge::Take(upsert(FileEntry { mode, ..t })));
     }
-    let unmergeable =
-        EntryMerge::Conflict(PathConflict::BinaryOrSymlinkConflict { path: path.clone() });
-    let any_symlink =
-        [Some(o.mode), Some(t.mode), base.map(|b| b.mode)].contains(&Some(FileMode::Symlink));
-    if any_symlink || options.refuse_content_merge {
+    if options.refuse_content_merge {
         return Ok(unmergeable);
     }
     let base_bytes = match base_blob {
