@@ -90,6 +90,7 @@ fn a_stack_lands_whole_or_not_at_all() -> TestResult {
     let third = fx.changeset(&[second.changeset_id()], &[Edit::Write("b", "b1\n")])?;
     let submitted: Vec<_> = [&first, &second, &third].map(|c| c.changeset_id()).to_vec();
     let request = |stack: Vec<_>| LandRequest {
+        starts_at: None,
         repo_ns: REPO.to_string(),
         target_ref: MAIN.to_string(),
         stack: stack

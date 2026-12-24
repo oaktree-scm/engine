@@ -57,6 +57,7 @@ pub type Attachment =
 pub struct LandRequest {
     pub repo_ns: String,
     pub target_ref: String,
+    pub starts_at: Option<ObjectId>,
     pub stack: Vec<LandCandidate>,
     pub principal: String,
     pub landed_at_ns: i64,
@@ -85,6 +86,7 @@ impl LandRequest {
         Self {
             repo_ns: repo_ns.into(),
             target_ref: target_ref.into(),
+            starts_at: None,
             stack: vec![LandCandidate {
                 changeset,
                 author_public_key,
@@ -320,7 +322,7 @@ impl LandingCoordinator {
             .engine
             .catalog()
             .get_ref(&request.repo_ns, &request.target_ref)?;
-        let mut replayer = Replayer::new(&self.engine, tip)?;
+        let mut replayer = Replayer::new(&self.engine, tip.or(request.starts_at))?;
         Ok(
             match replayer.replay(&request.stack, policy, &self.keys)? {
                 Ok(staged) => LandOutcome::DryRunReady {
@@ -377,7 +379,8 @@ impl LandingCoordinator {
     ) -> Result<Vec<LandResult>, MergeError> {
         let (repo_ns, target_ref) = key;
         let tip = self.engine.catalog().get_ref(repo_ns, target_ref)?;
-        let mut replayer = Replayer::new(&self.engine, tip)?;
+        let start = tip.or_else(|| batch.iter().find_map(|job| job.request.starts_at));
+        let mut replayer = Replayer::new(&self.engine, start)?;
         let mut results: Vec<Option<LandResult>> = Vec::with_capacity(batch.len());
         let mut staged: Vec<StagedChangeset> = Vec::new();
         let mut landed: Vec<(usize, PreparedStack)> = Vec::new();
