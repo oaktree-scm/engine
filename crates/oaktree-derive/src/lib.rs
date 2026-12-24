@@ -26,7 +26,7 @@ pub use tree::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeriveError {
-    #[error("storage error: {0}")]
+    #[error(transparent)]
     Storage(#[from] StorageError),
     #[error("core error: {0}")]
     Core(#[from] oaktree_core::CoreError),

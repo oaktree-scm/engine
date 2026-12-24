@@ -25,7 +25,7 @@ pub use three_way::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum MergeError {
-    #[error("storage error: {0}")]
+    #[error(transparent)]
     Storage(#[from] oaktree_storage::StorageError),
     #[error("derivation error: {0}")]
     Derive(#[from] oaktree_derive::DeriveError),
