@@ -5,7 +5,7 @@ use oaktree_crypto::ObjectId;
 use oaktree_derive::{
     DirEntry, DirectoryNode, FileEntry, TreeManifestEngine, TreeStager, View,
 };
-use oaktree_storage::{SegmentCas, write_file_atomic};
+use oaktree_storage::{SegmentCas, sync_dirs, write_file_atomic};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,8 +153,8 @@ impl Overlay {
             },
         };
         if let Some(log) = if_there(File::open(dir.join(LOG)))? {
-            for line in BufReader::new(log).lines() {
-                match serde_json::from_str::<Logged>(&line?) {
+            for line in BufReader::new(log).split(b'\n') {
+                match serde_json::from_slice::<Logged>(&line?) {
                     Ok(logged) if logged.generation == held.generation => {
                         held.gone.insert(logged.gone);
                     }
@@ -361,6 +361,15 @@ impl Overlay {
             Some(_) => Err(Errno::EXIST.into()),
             None => self.own_parents(path),
         }
+    }
+
+    pub fn sync_names(&self, path: &Path) -> io::Result<()> {
+        self.look().log.sync_data()?;
+        self.keep_names([self.own(path).as_path()])
+    }
+
+    fn keep_names<'a>(&self, changed: impl IntoIterator<Item = &'a Path>) -> io::Result<()> {
+        sync_dirs(&self.dir, changed).map_err(io::Error::other)
     }
 
     pub fn create(&self, state: &mut State, path: &Path, mode: u32) -> io::Result<File> {
@@ -572,6 +581,9 @@ impl Overlay {
             fs::remove_file(own)?;
             self.prune(path);
         }
+        let places: Vec<PathBuf> =
+            step.sets.iter().map(|set| self.own(Path::new(set.path.as_str()))).collect();
+        self.keep_names(places.iter().filter_map(|place| place.parent()))?;
         Ok(Stepped { preserved, changed })
     }
 }
