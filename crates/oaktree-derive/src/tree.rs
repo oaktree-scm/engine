@@ -126,7 +126,7 @@ impl<'a> TreeStager<'a> {
 
     pub fn stage_blob(&mut self, bytes: Vec<u8>) -> ObjectId {
         let (id, objects) = self.cas.encode_blob(&bytes);
-        if !self.cas.is_safe(&id) && !self.blobs.contains_key(&id) {
+        if !self.blobs.contains_key(&id) {
             self.pending.extend(objects);
             self.blobs.insert(id, bytes);
         }
