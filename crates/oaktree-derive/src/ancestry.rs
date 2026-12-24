@@ -82,7 +82,7 @@ impl Ancestry<'_> {
         if remembered.is_some() {
             return Ok(remembered);
         }
-        let stored: Option<Links> = self.catalog.get_json(LINKS, &id.to_hex())?;
+        let stored: Option<Links> = self.catalog.get_fact(LINKS, &id.to_hex())?;
         Ok(stored.map(|links| self.remember(*id, links)))
     }
 
@@ -128,13 +128,13 @@ impl Ancestry<'_> {
             if worth_storing {
                 records.push((id.to_hex(), links.clone()));
                 if records.len() >= RECORDS_PER_COMMIT {
-                    self.catalog.put_json_batch(LINKS, &std::mem::take(&mut records))?;
+                    self.catalog.put_fact_batch(LINKS, &std::mem::take(&mut records))?;
                 }
             }
             self.remember(id, links);
         }
         if !records.is_empty() {
-            self.catalog.put_json_batch(LINKS, &records)?;
+            self.catalog.put_fact_batch(LINKS, &records)?;
         }
         Ok(())
     }

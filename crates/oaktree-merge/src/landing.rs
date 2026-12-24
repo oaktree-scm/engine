@@ -5,6 +5,7 @@ use dashmap::DashMap;
 use oaktree_core::{Changeset, RepoPath};
 use oaktree_crypto::{HybridPublicKey, HybridSignature, KeyRing, ObjectId};
 use oaktree_derive::{DerivationEngine, DerivedRecord};
+use oaktree_storage::freshness::renew;
 use oaktree_storage::{ObjectKind, RefCasRequest, StorageError, Transaction};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -282,6 +283,7 @@ impl LandingCoordinator {
 
     fn lead_one_batch(&self, key: &(String, String), queue: &Arc<BranchQueue>) {
         let batch = collect_batch(queue);
+        renew();
         let results = catch_unwind(AssertUnwindSafe(|| self.land_batch(key, &batch)))
             .unwrap_or_else(|_| {
                 batch
@@ -359,6 +361,15 @@ impl LandingCoordinator {
             .collect()
     }
 
+    fn remember(
+        &self,
+        staged: &[StagedChangeset],
+        records: &[DerivedRecord],
+    ) -> Result<(), MergeError> {
+        self.engine.learn(staged.iter().map(StagedChangeset::position).collect())?;
+        Ok(self.engine.catalog().put_derived_batch(records)?)
+    }
+
     fn try_land_batch(
         &self,
         key: &(String, String),
@@ -402,7 +413,10 @@ impl LandingCoordinator {
                 target_ref,
                 expected_tip: tip,
             };
-            let receipts = self.commit(target, &steps, &object_ids, &records)?;
+            let receipts = self.commit(target, &steps, &object_ids)?;
+            if let Err(error) = self.remember(&staged, &records) {
+                tracing::debug!(%error, "what a landing derived will be worked out again");
+            }
             for ((job, _), receipt) in landed.iter().zip(receipts) {
                 results[*job] = Some(Ok(LandOutcome::Landed(receipt)));
             }
@@ -523,7 +537,7 @@ impl LandingCoordinator {
         target: LandingTarget<'_>,
         steps: &[LandingStep<'_>],
     ) -> Result<Vec<LandReceipt>, MergeError> {
-        self.commit(target, steps, &[], &[])
+        self.commit(target, steps, &[])
     }
 
     fn commit(
@@ -531,13 +545,9 @@ impl LandingCoordinator {
         target: LandingTarget<'_>,
         steps: &[LandingStep<'_>],
         object_ids: &[ObjectId],
-        records: &[DerivedRecord],
     ) -> Result<Vec<LandReceipt>, MergeError> {
         let (engine, keys) = (&self.engine, &self.keys);
         let (last_moves, committed) = engine.catalog().transact(|tx| -> Result<_, MergeError> {
-            for (slot, changeset_id, subkey, derived_id) in records {
-                tx.put_derived(*slot, changeset_id, subkey, derived_id)?;
-            }
             let mut tip = target.expected_tip;
             let mut last_moves = Vec::with_capacity(steps.len());
             for step in steps {
@@ -593,14 +603,15 @@ impl LandingCoordinator {
                 },
             });
         }
-        Ok(unsigned
-            .into_par_iter()
-            .map(|mut receipt| {
+        let sign = |mut receipt: LandReceipt| {
                 receipt.server_signature =
                     keys.sign(LAND_RECEIPT_DOMAIN, &receipt.signing_bytes());
                 receipt
-            })
-            .collect())
+        };
+        Ok(match unsigned.len() {
+            0 | 1 => unsigned.into_iter().map(sign).collect(),
+            _ => unsigned.into_par_iter().map(sign).collect(),
+        })
     }
 }
 

@@ -4,7 +4,7 @@ use crate::three_way::{EntryMerge, MergeOptions, PathConflict, merge_entry};
 use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath, validate_safe_symlink_target};
 use oaktree_crypto::{HybridPublicKey, KeyRing, ObjectId};
 use oaktree_derive::{DerivationEngine, DeriveError, DerivedRecord, FileEntry, TreeStager};
-use oaktree_storage::{DerivedSlot, ObjectKind, SegmentCas};
+use oaktree_storage::{DerivedSlot, ObjectKind, Position, SegmentCas};
 use std::collections::BTreeMap;
 
 pub const REPLAYED_FROM_META_KEY: &str = "oak.replayed-from";
@@ -23,6 +23,16 @@ pub struct StagedChangeset {
     pub changeset_id: ObjectId,
     pub tree_id: ObjectId,
     pub replayed: bool,
+}
+
+impl StagedChangeset {
+    pub fn position(&self) -> Position {
+        Position {
+            id: self.changeset_id,
+            parents: self.changeset.parents.to_vec(),
+            depth: self.changeset.depth,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
