@@ -8,6 +8,7 @@ pub mod search;
 pub mod tree;
 pub mod trigrams;
 
+use std::collections::{BinaryHeap, HashSet};
 use std::sync::Arc;
 use oaktree_core::RepoPath;
 use oaktree_crypto::ObjectId;
@@ -36,6 +37,45 @@ pub enum DeriveError {
     PathCollision(Vec<RepoPath>),
     #[error("path not found at revision: {0}")]
     PathNotFound(String),
+}
+
+pub struct NewestFirst<'a> {
+    engine: &'a DerivationEngine,
+    waiting: BinaryHeap<(u64, ObjectId)>,
+    seen: HashSet<ObjectId>,
+}
+
+impl NewestFirst<'_> {
+    fn go_through(&mut self, places: &[ObjectId]) -> Result<(), DeriveError> {
+        for id in places {
+            if self.seen.insert(*id) {
+                self.waiting.push((self.engine.position(id)?.depth, *id));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn advance(&mut self) -> Result<Option<ObjectId>, DeriveError> {
+        let Some((_, id)) = self.waiting.pop() else {
+            return Ok(None);
+        };
+        self.go_through(&self.engine.position(&id)?.parents)?;
+        Ok(Some(id))
+    }
+
+    pub fn advance_past(&mut self, known: &ObjectId) -> Result<Option<ObjectId>, DeriveError> {
+        while let Some((_, id)) = self.waiting.pop() {
+            if !self.engine.is_ancestor(&id, known)? {
+                self.go_through(&self.engine.position(&id)?.parents)?;
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn waiting(&self) -> impl Iterator<Item = &ObjectId> {
+        self.waiting.iter().map(|(_, id)| id)
+    }
 }
 
 pub struct DerivationEngine {
@@ -106,6 +146,38 @@ impl DerivationEngine {
             depth = depth.max(self.position(parent)?.depth.saturating_add(1));
         }
         Ok(depth)
+    }
+
+    pub fn ahead_of(
+        &self,
+        head: &ObjectId,
+        behind: &[ObjectId],
+    ) -> Result<Vec<ObjectId>, DeriveError> {
+        let mut found = Vec::new();
+        let mut seen = HashSet::from([*head]);
+        let mut waiting = vec![*head];
+        'next: while let Some(id) = waiting.pop() {
+            for tip in behind {
+                if self.is_ancestor(&id, tip)? {
+                    continue 'next;
+                }
+            }
+            let position = self.position(&id)?;
+            waiting.extend(position.parents.into_iter().filter(|parent| seen.insert(*parent)));
+            found.push((position.depth, id));
+        }
+        found.sort_unstable();
+        Ok(found.into_iter().map(|(_, id)| id).collect())
+    }
+
+    pub fn newest_first(&self, places: &[ObjectId]) -> Result<NewestFirst<'_>, DeriveError> {
+        let mut walk = NewestFirst {
+            engine: self,
+            waiting: BinaryHeap::new(),
+            seen: HashSet::new(),
+        };
+        walk.go_through(places)?;
+        Ok(walk)
     }
 
     pub fn merge_bases(

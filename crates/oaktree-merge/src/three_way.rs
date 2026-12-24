@@ -9,7 +9,7 @@ use oaktree_derive::{
 };
 use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PathConflict {
@@ -130,7 +130,7 @@ pub enum EntryMerge {
     Conflict(PathConflict),
 }
 
-fn upsert(file: FileEntry) -> FileMutation {
+pub(crate) fn upsert(file: FileEntry) -> FileMutation {
     FileMutation::Upsert {
         blob_id: file.blob_id,
         mode: file.mode,
@@ -354,7 +354,7 @@ impl ThreeWayMerger {
     }
 }
 
-fn virtual_base_tree(
+pub(crate) fn virtual_base_tree(
     engine: &DerivationEngine,
     stager: &mut TreeStager<'_>,
     bases: &[ObjectId],
@@ -492,9 +492,3 @@ pub fn rebase_changeset_stack(
     })
 }
 
-pub fn touched_paths(stack: &[Changeset]) -> BTreeSet<RepoPath> {
-    stack
-        .iter()
-        .flat_map(|cs| cs.mutations.keys().cloned())
-        .collect()
-}

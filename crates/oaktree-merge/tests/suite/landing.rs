@@ -98,6 +98,7 @@ fn a_stack_lands_whole_or_not_at_all() -> TestResult {
             .map(|changeset| LandCandidate {
                 changeset,
                 author_public_key: None,
+                is_vouched: false,
             })
             .collect(),
         principal: "alice".to_string(),

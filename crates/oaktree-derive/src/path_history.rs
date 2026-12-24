@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
-use oaktree_core::{CanonicalReader, CanonicalWriter, Changeset, CoreError, MAX_SEGMENT_BYTES, RepoPath};
+use oaktree_core::{
+    CanonicalReader, CanonicalWriter, Changeset, CoreError, FileMutation, MAX_SEGMENT_BYTES,
+    RepoPath,
+};
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
 use oaktree_storage::{DerivedSlot, ObjectKind, SegmentCas};
 use crate::derived::{Derived, Made, Plan, Stage, Wanted, When};
-use crate::{DerivationEngine, DeriveError};
+use crate::{DerivationEngine, DeriveError, TreeManifestEngine};
 
 const NODE_VERSION: u8 = 2;
 const MOST_NAMES: usize = 256;
@@ -292,6 +295,24 @@ pub fn find_last_touch(
     Ok(None)
 }
 
+fn merged_from(
+    engine: &DerivationEngine,
+    change: &Changeset,
+    path: &RepoPath,
+) -> Result<Option<ObjectId>, DeriveError> {
+    let Some(made) = change.mutations.get(path).and_then(FileMutation::file_entry) else {
+        return Ok(None);
+    };
+    for parent in change.parents.iter().skip(1) {
+        let tree = engine.derive_tree_manifest(parent)?;
+        let held = TreeManifestEngine::lookup_path(engine.cas(), &tree, path)?;
+        if held.is_some_and(|file| (file.blob_id, file.mode, file.size) == made) {
+            return Ok(Some(*parent));
+        }
+    }
+    Ok(None)
+}
+
 pub fn walk_path_log(
     engine: &DerivationEngine,
     tip_changeset: &ObjectId,
@@ -309,8 +330,13 @@ pub fn walk_path_log(
         let Some(touching) = engine.last_touched(&current, &path)? else {
             break;
         };
+        let change = engine.cas().get_changeset(&touching)?;
+        if let Some(source) = merged_from(engine, &change, &path)? {
+            cursor = Some(source);
+            continue;
+        }
         out.push(touching);
-        cursor = engine.cas().get_changeset(&touching)?.parents.first().copied();
+        cursor = change.parents.first().copied();
         if let Some(copied) = engine.copies_of(&touching)?.remove(&path)
             && follow(&copied.source)
         {

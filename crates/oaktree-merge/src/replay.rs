@@ -1,9 +1,12 @@
 use crate::MergeError;
 use crate::landing::LandingPolicy;
-use crate::three_way::{EntryMerge, MergeOptions, PathConflict, merge_entry};
+use crate::stack::{StackShape, StackTrees, as_mutations, newest_of};
+use crate::three_way::{EntryMerge, MergeOptions, PathConflict, merge_entry, virtual_base_tree};
 use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath, validate_safe_symlink_target};
 use oaktree_crypto::{HybridPublicKey, KeyRing, ObjectId};
-use oaktree_derive::{DerivationEngine, DeriveError, DerivedRecord, FileEntry, TreeStager};
+use oaktree_derive::{
+    DerivationEngine, DeriveError, DerivedRecord, FileEntry, TreeManifestEngine, TreeStager,
+};
 use oaktree_storage::{DerivedSlot, ObjectKind, Position, SegmentCas};
 use std::collections::BTreeMap;
 
@@ -14,6 +17,7 @@ pub const MAX_STACK_CHANGESETS: usize = 4096;
 pub struct LandCandidate {
     pub changeset: Changeset,
     pub author_public_key: Option<HybridPublicKey>,
+    pub is_vouched: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -22,7 +26,6 @@ pub struct StagedChangeset {
     pub changeset: Changeset,
     pub changeset_id: ObjectId,
     pub tree_id: ObjectId,
-    pub replayed: bool,
 }
 
 impl StagedChangeset {
@@ -57,6 +60,26 @@ pub struct Replayer<'a> {
     tip: Option<ObjectId>,
     next_depth: u64,
     tree: Option<ObjectId>,
+    originals: Vec<(ObjectKind, Vec<u8>)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Replayed {
+    pub changes: Vec<StagedChangeset>,
+    pub line: Vec<ObjectId>,
+    pub moved: bool,
+}
+
+type ReplayResult = Result<Result<Replayed, StackRejection>, MergeError>;
+
+fn collided(paths: Vec<RepoPath>) -> StackRejection {
+    StackRejection {
+        conflicts: paths
+            .into_iter()
+            .map(|path| PathConflict::FileDirectoryCollision { path })
+            .collect(),
+        reason: None,
+    }
 }
 
 impl<'a> Replayer<'a> {
@@ -72,6 +95,7 @@ impl<'a> Replayer<'a> {
             tip,
             next_depth: engine.depth_above(tip.as_slice())?,
             tree,
+            originals: Vec::new(),
         })
     }
 
@@ -80,12 +104,135 @@ impl<'a> Replayer<'a> {
         stack: &[LandCandidate],
         policy: &LandingPolicy,
         keys: &KeyRing,
-    ) -> Result<Result<Vec<StagedChangeset>, StackRejection>, MergeError> {
-        validate_stack_shape(stack)?;
-        let base = stack[0].changeset.parents.first().copied();
-        if let Some(rejection) = self.check_ancestry(stack, base)? {
+    ) -> ReplayResult {
+        let shape = StackShape::of(stack.iter().map(|candidate| &candidate.changeset))?;
+        if let Some(rejection) = self.check_ancestry(&shape)? {
             return Ok(Err(rejection));
         }
+        if shape.is_straight {
+            self.replay_line(stack, policy, keys)
+        } else {
+            self.join(stack, &shape, policy, keys)
+        }
+    }
+
+    fn join(
+        &mut self,
+        stack: &[LandCandidate],
+        shape: &StackShape,
+        policy: &LandingPolicy,
+        keys: &KeyRing,
+    ) -> ReplayResult {
+        let engine = self.engine;
+        let changes = || stack.iter().map(|candidate| &candidate.changeset);
+        let trees = match StackTrees::build(engine, &mut self.stager, shape, changes()) {
+            Ok(trees) => trees,
+            Err(MergeError::Derive(DeriveError::PathCollision(paths))) => {
+                return Ok(Err(collided(paths)));
+            }
+            Err(other) => return Err(other),
+        };
+        let bases = newest_of(engine, &shape.outside)?;
+        let base_tree = virtual_base_tree(engine, &mut self.stager, &bases)?;
+        let (Some(head), Some(last)) = (shape.ids.last().copied(), stack.last()) else {
+            return Err(MergeError::InvalidStack("the stack is empty".to_string()));
+        };
+        let head_tree = trees.of(&head);
+        let brought = as_mutations(TreeManifestEngine::diff_staged(
+            &self.stager,
+            base_tree.as_ref(),
+            head_tree.as_ref(),
+        )?);
+        let own = trees.own_paths(&self.stager, changes())?;
+        if let Some(path) = brought.keys().find(|path| !own.contains(*path)) {
+            return Ok(Err(StackRejection::because(&format!(
+                "a merge in these changes undoes what the branch has in '{path}', and no change \
+                 says so; undo it in a change of its own"
+            ))));
+        }
+
+        let mut staged = Vec::with_capacity(stack.len() + 1);
+        for (id, candidate) in shape.ids.iter().zip(stack) {
+            let Some(tree_id) = trees.of(id) else {
+                return Err(MergeError::InvalidStack(format!("change {id} has no files")));
+            };
+            staged.push(StagedChangeset {
+                original_id: *id,
+                changeset: candidate.changeset.clone(),
+                changeset_id: *id,
+                tree_id,
+            });
+        }
+        let (line, below) = shape.line_to(changes());
+        if below == self.tip && bases.as_slice() == self.tip.as_slice() {
+            self.tip = Some(head);
+            self.next_depth = last.changeset.depth.saturating_add(1);
+            self.tree = head_tree;
+            return Ok(Ok(Replayed {
+                changes: staged,
+                line,
+                moved: false,
+            }));
+        }
+
+        if !policy.allow_path_automerge {
+            return Ok(Err(StackRejection::because(
+                "the branch moved and its policy forbids automatic merging",
+            )));
+        }
+        if let Some(rejection) = self.check_fences(brought.keys(), base_tree, policy)? {
+            return Ok(Err(rejection));
+        }
+        let mutations = match self.rebase_mutations(base_tree, self.tree, &brought, policy)? {
+            Ok(mutations) => mutations,
+            Err(conflicts) => {
+                return Ok(Err(StackRejection {
+                    conflicts,
+                    reason: None,
+                }));
+            }
+        };
+        let tree_id = match self.stager.apply(self.tree, &mutations) {
+            Ok(tree) => tree,
+            Err(DeriveError::PathCollision(paths)) => return Ok(Err(collided(paths))),
+            Err(other) => return Err(other.into()),
+        };
+        let subject = last.changeset.message.lines().next().unwrap_or_default();
+        let mut merge = Changeset {
+            parents: self.tip.into_iter().chain([head]).collect(),
+            depth: self.next_depth.max(last.changeset.depth.saturating_add(1)),
+            author: last.changeset.author.clone(),
+            message: format!("merge \"{subject}\""),
+            metadata: BTreeMap::new(),
+            mutations,
+            signature: None,
+            ..last.changeset
+        };
+        merge.sign(&keys.current().signer);
+        let changeset_id = merge.changeset_id();
+        self.tip = Some(changeset_id);
+        self.next_depth = merge.depth.saturating_add(1);
+        self.tree = Some(tree_id);
+        staged.push(StagedChangeset {
+            original_id: changeset_id,
+            changeset: merge,
+            changeset_id,
+            tree_id,
+        });
+        Ok(Ok(Replayed {
+            changes: staged,
+            line: vec![changeset_id],
+            moved: true,
+        }))
+    }
+
+    fn replay_line(
+        &mut self,
+        stack: &[LandCandidate],
+        policy: &LandingPolicy,
+        keys: &KeyRing,
+    ) -> ReplayResult {
+        let base = stack[0].changeset.parents.first().copied();
         let fast_forward = base == self.tip;
         if !fast_forward && !policy.allow_path_automerge {
             return Ok(Err(StackRejection::because(
@@ -97,7 +244,8 @@ impl<'a> Replayer<'a> {
             Some(id) => Some(self.engine.derive_tree_manifest(&id)?),
             None => None,
         };
-        if !fast_forward && let Some(rejection) = self.check_fences(stack, base_tree, policy)? {
+        let touched = stack.iter().flat_map(|candidate| candidate.changeset.mutations.keys());
+        if !fast_forward && let Some(rejection) = self.check_fences(touched, base_tree, policy)? {
             return Ok(Err(rejection));
         }
 
@@ -124,15 +272,7 @@ impl<'a> Replayer<'a> {
             };
             let next_tree = match self.stager.apply(tree, &mutations) {
                 Ok(id) => id,
-                Err(DeriveError::PathCollision(paths)) => {
-                    return Ok(Err(StackRejection {
-                        conflicts: paths
-                            .into_iter()
-                            .map(|path| PathConflict::FileDirectoryCollision { path })
-                            .collect(),
-                        reason: None,
-                    }));
-                }
+                Err(DeriveError::PathCollision(paths)) => return Ok(Err(collided(paths))),
                 Err(other) => return Err(other.into()),
             };
             if !fast_forward {
@@ -169,13 +309,21 @@ impl<'a> Replayer<'a> {
                 changeset,
                 changeset_id,
                 tree_id: next_tree,
-                replayed: !fast_forward,
             });
+        }
+        if !fast_forward {
+            self.originals.extend(
+                stack.iter().map(|c| (ObjectKind::Changeset, c.changeset.encode_canonical())),
+            );
         }
         self.tip = tip;
         self.next_depth = next_depth;
         self.tree = tree;
-        Ok(Ok(staged))
+        Ok(Ok(Replayed {
+            line: staged.iter().map(|item| item.changeset_id).collect(),
+            changes: staged,
+            moved: !fast_forward,
+        }))
     }
 
     pub fn finish(
@@ -183,6 +331,7 @@ impl<'a> Replayer<'a> {
         stack: &[StagedChangeset],
     ) -> (Vec<(ObjectKind, Vec<u8>)>, Vec<DerivedRecord>) {
         let mut objects = self.stager.take_pending();
+        objects.append(&mut self.originals);
         let mut records = Vec::with_capacity(stack.len());
         for item in stack {
             objects.push((ObjectKind::Changeset, item.changeset.encode_canonical()));
@@ -198,50 +347,34 @@ impl<'a> Replayer<'a> {
 
     fn check_ancestry(
         &self,
-        stack: &[LandCandidate],
-        base: Option<ObjectId>,
+        shape: &StackShape,
     ) -> Result<Option<StackRejection>, MergeError> {
-        let on_branch = |id: &ObjectId| -> Result<bool, MergeError> {
-            match self.branch_tip {
-                Some(tip) if self.engine.cas().holds(id)? => {
-                    Ok(self.engine.is_ancestor(id, &tip)?)
-                }
-                _ => Ok(false),
-            }
-        };
-        if let Some(id) = base
-            && !on_branch(&id)?
-        {
-            return Ok(Some(StackRejection::because(
-                "the base changeset is not on the target branch; land the whole stack or sync first",
-            )));
-        }
-        for candidate in stack {
-            for extra in candidate.changeset.parents.iter().skip(1) {
-                if !on_branch(extra)? {
-                    return Ok(Some(StackRejection::because(
-                        "a merge brings in history that is not on the target branch; land that history first",
-                    )));
-                }
+        for id in &shape.outside {
+            let on_branch = match self.branch_tip {
+                Some(tip) if self.engine.cas().holds(id)? => self.engine.is_ancestor(id, &tip)?,
+                _ => false,
+            };
+            if !on_branch {
+                return Ok(Some(StackRejection::because(if shape.is_straight {
+                    "the base changeset is not on the target branch; land the whole stack or sync \
+                     first"
+                } else {
+                    "a merge brings in history that is not on the target branch; land that \
+                     history with it or first"
+                })));
             }
         }
         Ok(None)
     }
 
-    fn check_fences(
+    fn check_fences<'p>(
         &self,
-        stack: &[LandCandidate],
+        touched: impl Iterator<Item = &'p RepoPath> + Clone,
         base_tree: Option<ObjectId>,
         policy: &LandingPolicy,
     ) -> Result<Option<StackRejection>, MergeError> {
         for fence in &policy.fenced_prefixes {
-            let touched = stack.iter().any(|c| {
-                c.changeset
-                    .mutations
-                    .keys()
-                    .any(|p| p.matches_prefix(fence))
-            });
-            if touched
+            if touched.clone().any(|path| path.matches_prefix(fence))
                 && self.stager.entry_at(base_tree.as_ref(), fence.as_str())?
                     != self.stager.entry_at(self.tree.as_ref(), fence.as_str())?
             {
@@ -306,29 +439,14 @@ fn candidate_entry(mutation: &FileMutation) -> Option<FileEntry> {
         })
 }
 
-fn validate_stack_shape(stack: &[LandCandidate]) -> Result<(), MergeError> {
-    if stack.is_empty() || stack.len() > MAX_STACK_CHANGESETS {
-        return Err(MergeError::InvalidStack(format!(
-            "a stack holds 1 to {MAX_STACK_CHANGESETS} changesets, got {}",
-            stack.len()
-        )));
-    }
-    for pair in stack.windows(2) {
-        let expected = pair[0].changeset.changeset_id();
-        if pair[1].changeset.parents.first() != Some(&expected) {
-            return Err(MergeError::InvalidStack(
-                "each changeset must be a child of the one before it".to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub fn validate_candidate(
     cas: &SegmentCas,
     candidate: &LandCandidate,
     policy: &LandingPolicy,
 ) -> Result<(), MergeError> {
+    if candidate.is_vouched {
+        return validate_candidate_files(cas, &candidate.changeset);
+    }
     match &candidate.author_public_key {
         Some(key) if policy.require_pq_signature || candidate.changeset.signature.is_some() => {
             candidate.changeset.verify_signature(key)?;

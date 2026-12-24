@@ -1,12 +1,14 @@
 use crate::MergeError;
-use crate::replay::{LandCandidate, Replayer, StackRejection, StagedChangeset, validate_candidate};
+use crate::replay::{
+    LandCandidate, Replayed, Replayer, StackRejection, StagedChangeset, validate_candidate,
+};
 use crate::three_way::PathConflict;
 use dashmap::DashMap;
 use oaktree_core::{Changeset, RepoPath};
 use oaktree_crypto::{HybridPublicKey, HybridSignature, KeyRing, ObjectId};
 use oaktree_derive::{DerivationEngine, DerivedRecord};
 use oaktree_storage::freshness::renew;
-use oaktree_storage::{ObjectKind, RefCasRequest, StorageError, Transaction};
+use oaktree_storage::{RefCasRequest, StorageError, Transaction};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -90,6 +92,7 @@ impl LandRequest {
             stack: vec![LandCandidate {
                 changeset,
                 author_public_key,
+                is_vouched: false,
             }],
             principal: principal.into(),
             landed_at_ns: 0,
@@ -327,9 +330,11 @@ impl LandingCoordinator {
             match replayer.replay(&request.stack, policy, &self.keys)? {
                 Ok(staged) => LandOutcome::DryRunReady {
                     predicted_parent: tip,
-                    would_auto_rebase: staged.iter().any(|s| s.replayed),
+                    would_auto_rebase: staged.moved,
                     touched_paths: staged
+                        .changes
                         .iter()
+                        .take(request.stack.len())
                         .flat_map(|s| s.changeset.mutations.keys())
                         .collect::<std::collections::BTreeSet<_>>()
                         .len(),
@@ -388,7 +393,7 @@ impl LandingCoordinator {
             match replayer.replay(&job.request.stack, &job.policy, &self.keys) {
                 Ok(Ok(items)) => {
                     landed.push((index, PreparedStack::of(&items)?));
-                    staged.extend(items);
+                    staged.extend(items.changes);
                     results.push(None);
                 }
                 Ok(Err(rejection)) => results.push(Some(Ok(conflicted(tip, rejection)))),
@@ -405,11 +410,7 @@ impl LandingCoordinator {
                     attachment: batch[*job].request.attachment.as_ref(),
                 })
                 .collect();
-            let (mut objects, records) = replayer.finish(&staged);
-            objects.extend(original_objects(
-                landed.iter().flat_map(|(job, _)| &batch[*job].request.stack),
-                &staged,
-            ));
+            let (objects, records) = replayer.finish(&staged);
             let object_ids = self.engine.cas().put_batch(&objects)?;
             let target = LandingTarget {
                 repo_ns,
@@ -440,12 +441,15 @@ impl LandingCoordinator {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedStack {
     pub changes: Vec<LandedChangeset>,
+    pub line: Vec<ObjectId>,
+    pub moved: bool,
     pub head: ObjectId,
     pub tree: ObjectId,
 }
 
 impl PreparedStack {
-    fn of(staged: &[StagedChangeset]) -> Result<Self, MergeError> {
+    fn of(replayed: &Replayed) -> Result<Self, MergeError> {
+        let staged = &replayed.changes;
         let last = staged
             .last()
             .ok_or_else(|| MergeError::InvalidStack("the stack is empty".to_string()))?;
@@ -457,6 +461,8 @@ impl PreparedStack {
                     landed_id: item.changeset_id,
                 })
                 .collect(),
+            line: replayed.line.clone(),
+            moved: replayed.moved,
             head: last.changeset_id,
             tree: last.tree_id,
         })
@@ -482,17 +488,6 @@ pub struct LandingStep<'a> {
     pub attachment: Option<&'a Attachment>,
 }
 
-fn original_objects<'a>(
-    candidates: impl Iterator<Item = &'a LandCandidate>,
-    staged: &[StagedChangeset],
-) -> Vec<(ObjectKind, Vec<u8>)> {
-    candidates
-        .zip(staged)
-        .filter(|(_, s)| s.replayed)
-        .map(|(c, _)| (ObjectKind::Changeset, c.changeset.encode_canonical()))
-        .collect()
-}
-
 impl LandingCoordinator {
     pub fn prepare(
         &self,
@@ -503,7 +498,6 @@ impl LandingCoordinator {
         let mut replayer = Replayer::new(&self.engine, onto)?;
         let mut results = Vec::with_capacity(stacks.len());
         let mut staged: Vec<StagedChangeset> = Vec::new();
-        let mut candidates: Vec<&LandCandidate> = Vec::new();
         for stack in stacks {
             let replayed = stack
                 .iter()
@@ -512,8 +506,7 @@ impl LandingCoordinator {
             results.push(match replayed {
                 Ok(Ok(items)) => {
                     let prepared = PreparedStack::of(&items)?;
-                    staged.extend(items);
-                    candidates.extend(stack);
+                    staged.extend(items.changes);
                     Ok(prepared)
                 }
                 Ok(Err(rejection)) => Err(rejection),
@@ -526,8 +519,7 @@ impl LandingCoordinator {
                 Err(other) => return Err(other),
             });
         }
-        let (mut objects, records) = replayer.finish(&staged);
-        objects.extend(original_objects(candidates.into_iter(), &staged));
+        let (objects, records) = replayer.finish(&staged);
         Ok(Prepared {
             stacks: results,
             objects: self.engine.cas().put_batch(&objects)?,
@@ -556,17 +548,17 @@ impl LandingCoordinator {
             for step in steps {
                 let parent = tip;
                 let mut last_move = None;
-                for item in &step.stack.changes {
+                for change in &step.stack.line {
                     last_move = Some(tx.move_ref(RefCasRequest {
                         repo_ns: target.repo_ns,
                         ref_name: target.target_ref,
                         expected: tip,
-                        new_target: Some(item.landed_id),
+                        new_target: Some(*change),
                         principal: step.principal,
                         timestamp_ns: step.landed_at_ns,
                         reason: "land",
                     })?);
-                    tip = Some(item.landed_id);
+                    tip = Some(*change);
                 }
                 if let Some(attachment) = step.attachment {
                     attachment(
@@ -597,7 +589,7 @@ impl LandingCoordinator {
                 landed_stack: step.stack.changes.clone(),
                 tree_manifest_id: step.stack.tree,
                 oplog_seq: committed.sequences[moved.0],
-                auto_rebased: step.stack.changes.iter().any(|c| c.submitted_id != c.landed_id),
+                auto_rebased: step.stack.moved,
                 batch_size: steps.len(),
                 server_signature: HybridSignature {
                     key_id: [0u8; 16],

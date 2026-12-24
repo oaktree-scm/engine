@@ -1,6 +1,7 @@
 pub mod bisect;
 pub mod landing;
 pub mod replay;
+pub mod stack;
 pub mod text_merge;
 pub mod three_way;
 
@@ -14,13 +15,14 @@ pub use replay::{
     LandCandidate, MAX_STACK_CHANGESETS, REPLAYED_FROM_META_KEY, StackRejection,
     validate_candidate_files,
 };
+pub use stack::{StackShape, base_of, touched_paths};
 pub use text_merge::{
     ConflictHunk, TextMergeOptions, TextMergeResult, has_conflict_markers, merge_text_three_way,
     merge_text_three_way_opts,
 };
 pub use three_way::{
     ConflictedEntry, MergeOutcome, PathConflict, RebaseStackOutcome, Signer, ThreeWayMerger,
-    rebase_changeset_stack, touched_paths,
+    rebase_changeset_stack,
 };
 
 #[derive(Debug, thiserror::Error)]
