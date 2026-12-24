@@ -1,7 +1,7 @@
 use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath};
-use oaktree_crypto::{KeyRing, ObjectId};
+use oaktree_crypto::{KeyRing, KeySet, ObjectId};
 use oaktree_derive::{DerivationEngine, TreeManifestEngine};
-use oaktree_merge::{LandOutcome, LandReceipt, LandRequest, LandingCoordinator, LandingPolicy};
+use oaktree_merge::{LandCandidate, LandOutcome, LandReceipt, LandRequest, LandingCoordinator, LandingPolicy};
 use oaktree_storage::{MvccCatalog, RefCasRequest, SegmentCas, SegmentCasConfig};
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -21,6 +21,23 @@ pub struct Fixture {
     _dir: TempDir,
 }
 
+pub fn single(target_ref: &str, changeset: Changeset, principal: &str) -> LandRequest {
+    LandRequest {
+        repo_ns: REPO.to_string(),
+        target_ref: target_ref.to_string(),
+        starts_at: None,
+        stack: vec![LandCandidate {
+            changeset,
+            author_public_key: None,
+            is_vouched: false,
+        }],
+        principal: principal.to_string(),
+        landed_at_ns: 0,
+        dry_run: false,
+        attachment: None,
+    }
+}
+
 pub enum Edit<'a> {
     Write(&'a str, &'a str),
     Remove(&'a str),
@@ -36,7 +53,7 @@ impl Fixture {
         let cas = Arc::new(SegmentCas::open(dir.path().join("cas"), config)?);
         let catalog = Arc::new(MvccCatalog::open(dir.path().join("catalog.redb"))?);
         let engine = Arc::new(DerivationEngine::new(cas, catalog));
-        let keys = Arc::new(KeyRing::single()?);
+        let keys = Arc::new(KeyRing::new(vec![Arc::new(KeySet::generate(1, 0)?)])?);
         let coordinator = Arc::new(LandingCoordinator::new(
             Arc::clone(&engine),
             Arc::clone(&keys),
@@ -90,7 +107,7 @@ impl Fixture {
     pub fn land(&self, changeset: Changeset) -> TestResult<LandOutcome> {
         Ok(self
             .coordinator
-            .land(LandRequest::single(REPO, MAIN, changeset, None, "alice"))?)
+            .land(single(MAIN, changeset, "alice"))?)
     }
 
     pub fn land_edits(&self, parents: &[ObjectId], edits: &[Edit<'_>]) -> TestResult<ObjectId> {

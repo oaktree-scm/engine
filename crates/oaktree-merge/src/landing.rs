@@ -4,7 +4,7 @@ use crate::replay::{
 };
 use crate::three_way::PathConflict;
 use dashmap::DashMap;
-use oaktree_core::{Changeset, RepoPath};
+use oaktree_core::RepoPath;
 use oaktree_crypto::{HybridPublicKey, HybridSignature, KeyRing, ObjectId};
 use oaktree_derive::{DerivationEngine, DerivedRecord};
 use oaktree_storage::freshness::renew;
@@ -74,31 +74,6 @@ impl std::fmt::Debug for LandRequest {
             .field("target_ref", &self.target_ref)
             .field("changesets", &self.stack.len())
             .finish_non_exhaustive()
-    }
-}
-
-impl LandRequest {
-    pub fn single(
-        repo_ns: impl Into<String>,
-        target_ref: impl Into<String>,
-        changeset: Changeset,
-        author_public_key: Option<HybridPublicKey>,
-        principal: impl Into<String>,
-    ) -> Self {
-        Self {
-            repo_ns: repo_ns.into(),
-            target_ref: target_ref.into(),
-            starts_at: None,
-            stack: vec![LandCandidate {
-                changeset,
-                author_public_key,
-                is_vouched: false,
-            }],
-            principal: principal.into(),
-            landed_at_ns: 0,
-            dry_run: false,
-            attachment: None,
-        }
     }
 }
 

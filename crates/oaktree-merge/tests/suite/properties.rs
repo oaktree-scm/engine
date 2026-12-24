@@ -2,9 +2,13 @@ use crate::support::{Edit, Fixture};
 use oaktree_core::{FileMode, FileMutation, RepoPath};
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
 use oaktree_derive::{DeriveError, FileEntry, TreeManifestEngine, TreeStager};
-use oaktree_merge::{TextMergeResult, merge_text_three_way};
+use oaktree_merge::{TextMergeOptions, TextMergeResult, merge_text_three_way_opts};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+
+fn merged(base: &[u8], ours: &[u8], theirs: &[u8]) -> TextMergeResult {
+    merge_text_three_way_opts(base, ours, theirs, TextMergeOptions::default())
+}
 
 type FlatTree = BTreeMap<String, ObjectId>;
 
@@ -179,9 +183,9 @@ proptest! {
         let ending = if crlf { "\r\n" } else { "\n" };
         let base = join(&base, ending, end);
         let ours = join(&ours, ending, end2);
-        prop_assert_eq!(merge_text_three_way(&base, &ours, &base), TextMergeResult::Clean(ours.clone()));
-        prop_assert_eq!(merge_text_three_way(&base, &base, &ours), TextMergeResult::Clean(ours.clone()));
-        prop_assert_eq!(merge_text_three_way(&base, &ours, &ours), TextMergeResult::Clean(ours));
+        prop_assert_eq!(merged(&base, &ours, &base), TextMergeResult::Clean(ours.clone()));
+        prop_assert_eq!(merged(&base, &base, &ours), TextMergeResult::Clean(ours.clone()));
+        prop_assert_eq!(merged(&base, &ours, &ours), TextMergeResult::Clean(ours));
     }
 
     #[test]
@@ -195,7 +199,7 @@ proptest! {
             let all: Vec<String> = [top, &anchor, bottom].concat();
             join(&all, ending, end)
         };
-        let merged = merge_text_three_way(
+        let merged = merged(
             &build(&head, &tail),
             &build(&ours_new, &tail),
             &build(&head, &theirs_new),
@@ -206,8 +210,8 @@ proptest! {
     #[test]
     fn clean_merges_are_symmetric(base in lines(8), ours in lines(8), theirs in lines(8)) {
         let (base, ours, theirs) = (join(&base, "\n", true), join(&ours, "\n", true), join(&theirs, "\n", true));
-        let forward = merge_text_three_way(&base, &ours, &theirs);
-        let backward = merge_text_three_way(&base, &theirs, &ours);
+        let forward = merged(&base, &ours, &theirs);
+        let backward = merged(&base, &theirs, &ours);
         match (forward, backward) {
             (TextMergeResult::Clean(a), TextMergeResult::Clean(b)) => prop_assert_eq!(a, b),
             (TextMergeResult::Conflicted { .. }, TextMergeResult::Conflicted { .. }) => {}

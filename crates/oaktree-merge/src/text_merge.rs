@@ -87,10 +87,6 @@ pub fn has_conflict_markers(bytes: &[u8]) -> bool {
         && lines.any(|line| is_side(line, ">>>>>>>"))
 }
 
-pub fn merge_text_three_way(base: &[u8], ours: &[u8], theirs: &[u8]) -> TextMergeResult {
-    merge_text_three_way_opts(base, ours, theirs, TextMergeOptions::default())
-}
-
 pub fn merge_text_three_way_opts(
     base: &[u8],
     ours: &[u8],

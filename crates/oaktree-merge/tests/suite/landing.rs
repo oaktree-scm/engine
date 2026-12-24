@@ -1,4 +1,4 @@
-use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, files, landed};
+use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, files, landed, single};
 use oaktree_core::RepoPath;
 use oaktree_merge::{
     LandCandidate, LandOutcome, LandRequest, LandingPolicy, MergeError, PathConflict,
@@ -147,11 +147,9 @@ fn a_dry_run_predicts_the_landing_and_changes_nothing() -> TestResult {
     let fx = Fixture::new()?;
     let base = fx.land_edits(&[], &[Edit::Write("a", "1\n")])?;
     let tip = fx.land_edits(&[base], &[Edit::Write("a", "2\n")])?;
-    let mut request = LandRequest::single(
-        REPO,
+    let mut request = single(
         MAIN,
         fx.changeset(&[base], &[Edit::Write("b", "b\n")])?,
-        None,
         "alice",
     );
     request.dry_run = true;
@@ -190,7 +188,7 @@ fn each_landing_obeys_its_own_policy_and_a_bad_one_fails_alone() -> TestResult {
                 group_commit_window_us: 2_000,
                 ..LandingPolicy::default()
             };
-            let request = LandRequest::single(REPO, MAIN, candidate, None, "alice");
+            let request = single(MAIN, candidate, "alice");
             (n % 3, coordinator.land_with_policy(request, &policy))
         }));
     }
