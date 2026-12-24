@@ -33,6 +33,15 @@ fn under(path: &str, parent: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+#[test]
+fn the_order_of_the_sides_does_not_change_a_merge() {
+    let base = b"one\r\ntwo\r\n";
+    let windows = b"one\r\ntwo\r\nthree";
+    for other in [&b"zero\r\x83\none\r\nt"[..], b"zero\none\r\ntwo\r\n", b"zero\r\none\r\ntwo\r\n"] {
+        assert_eq!(merged(base, windows, other), merged(base, other, windows));
+    }
+}
+
 fn apply_to_model(tree: &FlatTree, edits: &BTreeMap<String, Option<u8>>) -> Option<FlatTree> {
     let mut next = tree.clone();
     for (path, edit) in edits {

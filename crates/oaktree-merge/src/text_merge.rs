@@ -52,9 +52,9 @@ impl LineWriter<'_> {
     }
 }
 
-fn dominant_line_ending(lines: &[&[u8]]) -> &'static [u8] {
-    let crlf = lines.iter().filter(|l| l.ends_with(b"\r\n")).count();
-    if crlf * 2 > lines.len() {
+fn dominant_line_ending(one: &[&[u8]], other: &[&[u8]]) -> &'static [u8] {
+    let crlf = one.iter().chain(other).filter(|l| l.ends_with(b"\r\n")).count();
+    if crlf * 2 > one.len() + other.len() {
         b"\r\n"
     } else {
         b"\n"
@@ -109,7 +109,7 @@ pub fn merge_text_three_way_opts(
 
     let mut writer = LineWriter {
         out: Vec::with_capacity(ours.len().max(theirs.len())),
-        line_ending: dominant_line_ending(&ours_lines),
+        line_ending: dominant_line_ending(&ours_lines, &theirs_lines),
     };
     let mut hunks: Vec<ConflictHunk> = Vec::new();
     let mut base_pos = 0usize;

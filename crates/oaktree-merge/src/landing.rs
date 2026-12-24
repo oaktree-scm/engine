@@ -255,7 +255,10 @@ impl LandingCoordinator {
         }
         loop {
             match ticket.wait() {
-                Turn::Done(result) => return *result,
+                Turn::Done(result) => {
+                    renew();
+                    return *result;
+                }
                 Turn::Lead | Turn::Waiting => self.lead_one_batch(&key, &queue),
             }
         }
