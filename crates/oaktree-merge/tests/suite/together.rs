@@ -1,9 +1,101 @@
-use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, single};
+use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, landed, single};
 use oaktree_core::{FileMode, FileMutation, RepoPath};
 use oaktree_merge::{
-    LandOutcome, MergeError, TextMergeOptions, TextMergeResult, merge_text_three_way_opts,
+    Attachment, LandOutcome, LandRequest, LandingPolicy, MergeError, TextMergeOptions,
+    TextMergeResult, merge_text_three_way_opts,
 };
+use oaktree_storage::StorageError;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+const WINDOW: Duration = Duration::from_secs(20);
+
+fn land_at_once(
+    fx: &Fixture,
+    attachments: Vec<Option<Attachment>>,
+) -> TestResult<Vec<Result<LandOutcome, MergeError>>> {
+    let policy = LandingPolicy {
+        group_commit_window_us: u64::try_from(WINDOW.as_micros())?,
+        max_batch_size: attachments.len(),
+        ..LandingPolicy::default()
+    };
+    let mut working = Vec::new();
+    for (index, attachment) in attachments.into_iter().enumerate() {
+        let change = fx.changeset(&[], &[Edit::Write(&format!("file {index}"), "x\n")])?;
+        let request = LandRequest {
+            attachment,
+            ..single(MAIN, change, "alice")
+        };
+        let (coordinator, policy) = (Arc::clone(&fx.coordinator), policy.clone());
+        working.push(std::thread::spawn(move || coordinator.land_with_policy(request, &policy)));
+    }
+    let done = working.into_iter().map(std::thread::JoinHandle::join);
+    done.map(|one| one.map_err(|_| "a landing crashed".into())).collect()
+}
+
+#[test]
+fn landings_that_arrive_together_are_kept_together() -> TestResult {
+    let fx = Fixture::new()?;
+    let began = Instant::now();
+    for outcome in land_at_once(&fx, vec![None; 3])? {
+        assert_eq!(landed(outcome?)?.batch_size, 3);
+    }
+    assert!(began.elapsed() < WINDOW, "a full batch waited for more");
+    let tip = fx.engine.catalog().get_ref(REPO, MAIN)?.ok_or("nothing landed")?;
+    assert_eq!(fx.files(&tip)?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn one_landing_that_cannot_be_kept_does_not_take_the_others_down() -> TestResult {
+    let fx = Fixture::new()?;
+    let broken: Attachment =
+        Arc::new(|_, _| Err(MergeError::Coordination("this one cannot be kept".to_string())));
+    let outcomes = land_at_once(&fx, vec![None, Some(broken), None])?;
+    for (index, outcome) in outcomes.into_iter().enumerate() {
+        match outcome {
+            Err(MergeError::Coordination(why)) if index == 1 => {
+                assert_eq!(why, "this one cannot be kept");
+            }
+            outcome => assert_ne!((index, landed(outcome?)?.batch_size), (1, 1)),
+        }
+    }
+    let tip = fx.engine.catalog().get_ref(REPO, MAIN)?.ok_or("nothing landed")?;
+    let kept: Vec<String> = fx.files(&tip)?.into_keys().collect();
+    assert_eq!(kept, ["file 0", "file 2"]);
+    Ok(())
+}
+
+#[test]
+fn a_branch_that_moves_meanwhile_is_tried_again_but_not_forever() -> TestResult {
+    let fx = Fixture::new()?;
+    let moved = |times: usize| -> (Arc<AtomicUsize>, Attachment) {
+        let tried = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&tried);
+        let attachment: Attachment = Arc::new(move |_, _| {
+            if count.fetch_add(1, Ordering::SeqCst) < times {
+                return Err(MergeError::Storage(StorageError::CasMismatch {
+                    ref_name: MAIN.to_string(),
+                    expected: None,
+                    actual: None,
+                }));
+            }
+            Ok(())
+        });
+        (tried, attachment)
+    };
+    let (tried, twice) = moved(2);
+    for outcome in land_at_once(&fx, vec![Some(twice)])? {
+        landed(outcome?)?;
+    }
+    assert_eq!(tried.load(Ordering::SeqCst), 3);
+    let (tried, always) = moved(usize::MAX);
+    let outcomes = land_at_once(&fx, vec![Some(always)])?;
+    assert!(matches!(outcomes[..], [Err(MergeError::Coordination(_))]), "{outcomes:?}");
+    assert!((3..100).contains(&tried.load(Ordering::SeqCst)));
+    Ok(())
+}
 
 fn merged(base: &str, ours: &str, theirs: &str, combine_rust_additions: bool) -> Option<String> {
     let options = TextMergeOptions {
