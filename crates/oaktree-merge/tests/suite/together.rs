@@ -72,3 +72,24 @@ fn parallel_agents_land_concurrently_via_group_commit_auto_rebase() -> TestResul
     assert_eq!(fx.engine.catalog().read_oplog(REPO, 0, 100)?.len(), AGENTS + 1);
     Ok(())
 }
+
+#[test]
+fn only_whole_and_different_items_are_combined() {
+    let grown = |text: &str| format!("mod a;\n{text}");
+    let together = |ours: &str, theirs: &str| merged("mod a;\n", &grown(ours), &grown(theirs), true);
+    let (one, two) = ("fn one() {\n    1\n}\n", "fn two() {\n    2\n}\n");
+    assert_eq!(together(one, two), Some(grown(&format!("{one}{two}"))));
+    for (ours, theirs) in [
+        ("fn one() {\n    1\n}\n", "fn one() {\n    2\n}\n"),
+        ("#[test]\nfn one() {\n}\n", two),
+        ("fn one() {\n", two),
+        ("}\nfn one() {\n}\n", two),
+        ("fn one();\n", two),
+        ("let one = 1;\n", two),
+        ("fn one() {\n}\nfn one() {\n}\n", two),
+        ("impl One {\n}\n", two),
+    ] {
+        assert_eq!(together(ours, theirs), None, "{ours:?} was combined with {theirs:?}");
+        assert_eq!(together(theirs, ours), None, "{theirs:?} was combined with {ours:?}");
+    }
+}
