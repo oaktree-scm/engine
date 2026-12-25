@@ -79,6 +79,14 @@ struct Logged {
 pub(crate) struct State {
     pub held: Held,
     log: File,
+    is_log_whole: bool,
+}
+
+impl State {
+    fn logged<T>(&mut self, done: io::Result<T>) -> io::Result<T> {
+        self.is_log_whole &= done.is_ok();
+        done
+    }
 }
 
 pub(crate) enum Found {
@@ -120,7 +128,8 @@ fn now_ns() -> i64 {
 }
 
 fn time_of(ns: i64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_nanos(ns.unsigned_abs())
+    let away = Duration::from_nanos(ns.unsigned_abs());
+    if ns < 0 { UNIX_EPOCH - away } else { UNIX_EPOCH + away }
 }
 
 fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
@@ -180,7 +189,7 @@ impl Overlay {
             cas,
             dir: dir.to_path_buf(),
             listings: DashMap::new(),
-            state: RwLock::new(State { held, log }),
+            state: RwLock::new(State { held, log, is_log_whole: true }),
             stepping: Mutex::default(),
             drafts: AtomicU64::new(0),
             reading: Mutex::default(),
@@ -191,6 +200,14 @@ impl Overlay {
         held.generation += 1;
         write_file_atomic(&dir.join(STATE), &serde_json::to_vec(held)?).map_err(io::Error::other)?;
         File::create(dir.join(LOG))
+    }
+
+    fn mend_log(&self, state: &mut State) -> io::Result<()> {
+        if !state.is_log_whole {
+            state.log = Self::settle(&self.dir, &mut state.held)?;
+            state.is_log_whole = true;
+        }
+        Ok(())
     }
 
     pub fn look(&self) -> RwLockReadGuard<'_, State> {
@@ -298,12 +315,14 @@ impl Overlay {
             return Ok(());
         }
         if let Some(gone) = as_repo_path(path) {
+            self.mend_log(state)?;
             let mut line = serde_json::to_vec(&Logged {
                 generation: state.held.generation,
                 gone: gone.clone(),
             })?;
             line.push(b'\n');
-            state.log.write_all(&line)?;
+            let written = state.log.write_all(&line);
+            state.logged(written)?;
             state.held.gone.insert(gone);
         }
         Ok(())
@@ -458,7 +477,15 @@ impl Overlay {
     }
 
     pub fn sync_names(&self, path: &Path) -> io::Result<()> {
-        self.look().log.sync_data()?;
+        let is_whole = {
+            let state = self.look();
+            state.is_log_whole && state.log.sync_data().is_ok()
+        };
+        if !is_whole {
+            let mut state = self.change();
+            state.is_log_whole = false;
+            self.mend_log(&mut state)?;
+        }
         self.keep_names([self.own(path).as_path()])
     }
 
@@ -672,7 +699,9 @@ impl Overlay {
         }
         next.gone = kept;
         next.generation = state.held.generation;
-        state.log = Self::settle(&self.dir, &mut next)?;
+        let log = Self::settle(&self.dir, &mut next);
+        state.log = state.logged(log)?;
+        state.is_log_whole = true;
         state.held = next;
         for (path, own) in removed_last {
             fs::remove_file(own)?;

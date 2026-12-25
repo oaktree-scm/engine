@@ -3,13 +3,17 @@ use crate::{Becomes, FileStamp, LiveMount, Point, Set, Step, look, own_files, ta
 use oaktree_core::{FileMode, RepoPath};
 use oaktree_crypto::ObjectId;
 use oaktree_storage::{ObjectSource, Past, RawCasWireFrame, SegmentCas, SegmentCasConfig, StorageError};
+use rustix::fs::{CWD, FileType, Mode, RenameFlags, mknodat, renameat_with};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::ffi::OsStr;
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, chown, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
 struct Yard {
     dir: tempfile::TempDir,
@@ -380,6 +384,8 @@ fn what_you_wrote_is_there_without_a_line_after_it_landed() -> Any<()> {
     fs::create_dir(at.join("d"))?;
     fs::write(at.join("d/large"), &large)?;
     symlink("a", at.join("link"))?;
+    let long_ago = UNIX_EPOCH - Duration::from_secs(86_400);
+    OpenOptions::new().write(true).open(at.join("a"))?.set_modified(long_ago)?;
     let landed = tree(&far.cas, &files)?;
     let mut sets = Vec::new();
     for (name, ..) in files {
@@ -390,8 +396,226 @@ fn what_you_wrote_is_there_without_a_line_after_it_landed() -> Any<()> {
     assert_eq!(names(&own_files(&yard.view()))?, [""; 0]);
     assert_eq!(names(&at)?, ["a", "d", "link"]);
     assert_eq!(names(&at.join("d"))?, ["large"]);
+    assert_eq!(fs::metadata(at.join("a"))?.modified()?, long_ago);
     far.is_away.store(true, Ordering::Relaxed);
     assert_eq!(fs::read_to_string(at.join("link"))?, "mine");
     assert!(fs::read(at.join("d/large"))? == large);
+    yard.stop()
+}
+
+#[test]
+fn a_file_open_for_reading_shows_what_others_write_to_it() -> Any<()> {
+    let mut yard = Yard::new()?;
+    let at = yard.at();
+    let files: [(&str, &[u8], FileMode); 4] = [
+        ("log", b"one\n", FILE),
+        ("cut", b"a long line", FILE),
+        ("kept", b"a line", FILE),
+        ("moved", b"old", FILE),
+    ];
+    yard.go_to(tree(&yard.cas, &files)?, Vec::new())?;
+    let mut open = files
+        .iter()
+        .map(|(name, ..)| fs::File::open(at.join(name)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut text = String::new();
+    open[0].read_to_string(&mut text)?;
+    assert_eq!(text, "one\n");
+    OpenOptions::new().append(true).open(at.join("log"))?.write_all(b"two\n")?;
+    open[0].read_to_string(&mut text)?;
+    assert_eq!(text, "one\ntwo\n");
+    fs::write(at.join("cut"), "short")?;
+    OpenOptions::new().write(true).open(at.join("kept"))?.set_len(4)?;
+    fs::rename(at.join("moved"), at.join("here"))?;
+    OpenOptions::new().write(true).open(at.join("here"))?.write_all(b"new")?;
+    fs::remove_file(at.join("kept"))?;
+    for (file, wanted) in open[1..].iter_mut().zip(["short", "a li", "new"]) {
+        text.clear();
+        file.read_to_string(&mut text)?;
+        assert_eq!((text.as_str(), file.metadata()?.len()), (wanted, wanted.len() as u64));
+    }
+    drop(open);
+    yard.stop()
+}
+
+type Deed = fn(&Path) -> io::Result<String>;
+
+fn done(result: io::Result<()>) -> io::Result<String> {
+    result.map(|()| String::new())
+}
+
+fn mode(path: &Path, bits: u32) -> io::Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(bits))
+}
+
+fn append(path: &Path) -> io::Result<()> {
+    OpenOptions::new().append(true).open(path)?.write_all(b" and more")
+}
+
+const DEEDS: &[(&str, Deed)] = &[
+    ("move only to a free name", |at| {
+        let taken = renameat_with(CWD, at.join("a"), CWD, at.join("b"), RenameFlags::NOREPLACE);
+        let free = renameat_with(CWD, at.join("a"), CWD, at.join("free"), RenameFlags::NOREPLACE);
+        Ok(format!("{taken:?} {free:?}"))
+    }),
+    ("move a file onto a folder", |at| done(fs::rename(at.join("b"), at.join("d")))),
+    ("move a folder onto a file", |at| {
+        fs::create_dir(at.join("own"))?;
+        done(fs::rename(at.join("own"), at.join("b")))
+    }),
+    ("move a folder onto a full one", |at| done(fs::rename(at.join("own"), at.join("d")))),
+    ("move a folder onto an empty one", |at| {
+        fs::write(at.join("own/inside"), "inside")?;
+        fs::remove_file(at.join("e/only"))?;
+        done(fs::rename(at.join("own"), at.join("e")))
+    }),
+    ("move a folder into itself", |at| {
+        fs::create_dir(at.join("e/deeper"))?;
+        done(fs::rename(at.join("e"), at.join("e/deeper/e")))
+    }),
+    ("remove a full folder", |at| done(fs::remove_dir(at.join("d")))),
+    ("remove a file as a folder", |at| done(fs::remove_dir(at.join("b")))),
+    ("remove a folder as a file", |at| done(fs::remove_file(at.join("d")))),
+    ("remove what is not there", |at| done(fs::remove_file(at.join("nothing")))),
+    ("make a folder that is there", |at| done(fs::create_dir(at.join("d")))),
+    ("make a file that is there", |at| {
+        OpenOptions::new().write(true).create_new(true).open(at.join("b")).map(|_| String::new())
+    }),
+    ("look for something inside a file", |at| fs::read_to_string(at.join("b/inside"))),
+    ("write into a folder that is not there", |at| done(fs::write(at.join("no/file"), "x"))),
+    ("follow a file as a link", |at| fs::read_link(at.join("b")).map(|to| to.display().to_string())),
+    ("follow a link", |at| fs::read_link(at.join("link")).map(|to| to.display().to_string())),
+    ("write through a link", |at| {
+        append(&at.join("link"))?;
+        fs::read_to_string(at.join("b"))
+    }),
+    ("use the longest name", |at| done(fs::write(at.join("n".repeat(255)), "long"))),
+    ("use too long a name", |at| done(fs::write(at.join("n".repeat(256)), "too long"))),
+    ("use a name that is not text", |at| {
+        let place = at.join(OsStr::from_bytes(b"\xff\xfe"));
+        fs::write(&place, "odd")?;
+        append(&place)?;
+        fs::rename(&place, at.join("even"))?;
+        fs::read_to_string(at.join("even"))
+    }),
+    ("write to a file that may only be read", |at| {
+        mode(&at.join("read"), 0o400)?;
+        assert_eq!(fs::read(at.join("read"))?, b"read");
+        done(append(&at.join("read")))
+    }),
+    ("write to a file that may not be read", |at| {
+        mode(&at.join("write"), 0o200)?;
+        append(&at.join("write"))?;
+        fs::read_to_string(at.join("write"))
+    }),
+    ("read it once that is allowed", |at| {
+        mode(&at.join("write"), 0o600)?;
+        fs::read_to_string(at.join("write"))
+    }),
+    ("make and remove in a folder that may only be read", |at| {
+        mode(&at.join("kept"), 0o555)?;
+        let made = fs::write(at.join("kept/new"), "new").map_err(|error| error.kind());
+        let gone = fs::remove_file(at.join("kept/file")).map_err(|error| error.kind());
+        mode(&at.join("kept"), 0o755)?;
+        Ok(format!("{made:?} {gone:?}"))
+    }),
+    ("give a file away", |at| done(chown(at.join("b"), Some(0), None))),
+    ("give a file to yourself", |at| {
+        let meta = fs::metadata(at.join("b"))?;
+        done(chown(at.join("b"), Some(meta.uid()), Some(meta.gid())))
+    }),
+    ("change an open file that has no name", |at| {
+        let file = OpenOptions::new().read(true).write(true).open(at.join("gone"))?;
+        fs::remove_file(at.join("gone"))?;
+        file.set_len(2)?;
+        file.set_len(6)?;
+        file.write_all_at(b"!", 8)?;
+        file.set_permissions(fs::Permissions::from_mode(0o640))?;
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))?;
+        let (meta, mut bytes) = (file.metadata()?, Vec::new());
+        (&file).read_to_end(&mut bytes)?;
+        let changed = meta.modified()?;
+        Ok(format!("{bytes:?} {} {:o} {changed:?}", meta.len(), meta.mode()))
+    }),
+    ("set the time of a file", |at| {
+        let mut seen = String::new();
+        for time in [UNIX_EPOCH + Duration::new(981_173_106, 5000), UNIX_EPOCH - Duration::from_secs(86_400)] {
+            OpenOptions::new().write(true).open(at.join("timed"))?.set_modified(time)?;
+            seen.push_str(&format!("{:?} ", fs::metadata(at.join("timed"))?.modified()?));
+        }
+        Ok(seen)
+    }),
+];
+
+#[test]
+fn it_refuses_and_allows_what_an_ordinary_folder_does() -> Any<()> {
+    let mut yard = Yard::new()?;
+    let (at, plain) = (yard.at(), yard.dir.path().join("plain"));
+    let names = [
+        "a", "b", "d/file", "e/only", "gone", "kept/file", "read", "timed", "write",
+    ];
+    let mut files: Vec<(&str, &[u8], FileMode)> = names
+        .iter()
+        .map(|name| (*name, name.rsplit('/').next().unwrap_or_default().as_bytes(), FILE))
+        .collect();
+    files.push(("link", b"b", FileMode::Symlink));
+    let below = tree(&yard.cas, &files)?;
+    crate::write_tree(&yard.cas, &below, &[], &plain)?;
+    yard.go_to(below, Vec::new())?;
+    let mut wrong = Vec::new();
+    for (what, deed) in DEEDS {
+        let [here, there] = [&at, &plain].map(|root| deed(root).map_err(|error| error.raw_os_error()));
+        if here != there {
+            wrong.push(format!("{what}: {here:?} instead of {there:?}"));
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+    assert_eq!(everything(&at)?, everything(&plain)?);
+    yard.stop()
+}
+
+#[test]
+fn what_it_cannot_do_it_refuses_and_leaves_everything_as_it_was() -> Any<()> {
+    let mut yard = Yard::new()?;
+    let at = yard.at();
+    let files: [(&str, &[u8], FileMode); 3] = [("a", b"1", FILE), ("b", b"2", FILE), ("d/c", b"3", FILE)];
+    yard.go_to(tree(&yard.cas, &files)?, Vec::new())?;
+    let before = everything(&at)?;
+    let refused = |result: rustix::io::Result<()>| result.map_err(io::Error::from).map_err(|e| e.kind());
+    let swapped = renameat_with(CWD, at.join("a"), CWD, at.join("b"), RenameFlags::EXCHANGE);
+    assert_eq!(refused(swapped), Err(ErrorKind::InvalidInput));
+    let pipe = mknodat(CWD, at.join("pipe"), FileType::Fifo, Mode::from_raw_mode(0o600), 0);
+    assert_eq!(refused(pipe), Err(ErrorKind::PermissionDenied));
+    assert_eq!(everything(&at)?, before);
+    assert_eq!(names(&own_files(&yard.view()))?, [""; 0]);
+    yard.stop()
+}
+
+#[test]
+fn a_file_that_cannot_be_fetched_is_never_shown_empty_or_changed_in_part() -> Any<()> {
+    let mut yard = Yard::new()?;
+    let far = Far::beside(&yard)?;
+    let at = yard.at();
+    let files: [(&str, &[u8], FileMode); 4] =
+        [("a", b"first", FILE), ("b", b"second", FILE), ("c", b"third", FILE), ("link", b"a", FileMode::Symlink)];
+    yard.go_to(tree(&far.cas, &files)?, Vec::new())?;
+    far.is_away.store(true, Ordering::Relaxed);
+    let refused = |result: io::Result<()>| result.map_err(|error| error.raw_os_error());
+    let unreadable = Err(Some(rustix::io::Errno::IO.raw_os_error()));
+    assert_eq!(refused(fs::read(at.join("a")).map(drop)), unreadable);
+    assert_eq!(refused(append(&at.join("a"))), unreadable);
+    assert_eq!(refused(fs::rename(at.join("a"), at.join("z"))), unreadable);
+    assert_eq!(refused(mode(&at.join("a"), 0o755)), unreadable);
+    assert_eq!(refused(OpenOptions::new().write(true).open(at.join("a")).and_then(|f| f.set_len(2))), unreadable);
+    assert_eq!(refused(fs::read_link(at.join("link")).map(drop)), unreadable);
+    assert_eq!(names(&at)?, ["a", "b", "c", "link"]);
+    assert_eq!(names(&own_files(&yard.view()))?, [""; 0]);
+    fs::write(at.join("b"), "replaced")?;
+    fs::remove_file(at.join("c"))?;
+    far.is_away.store(false, Ordering::Relaxed);
+    append(&at.join("a"))?;
+    assert_eq!(fs::read_to_string(at.join("link"))?, "first and more");
+    assert_eq!(fs::read_to_string(at.join("b"))?, "replaced");
+    assert_eq!(names(&at)?, ["a", "b", "link"]);
     yard.stop()
 }

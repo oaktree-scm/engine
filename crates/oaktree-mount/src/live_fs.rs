@@ -2,7 +2,8 @@ use crate::contents::Contents;
 use crate::names::{Names, ROOT};
 use crate::overlay::{Found, Held, Overlay, State, Step};
 use fuser::{
-    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner,
+    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, InitFlags,
+    KernelConfig, LockOwner,
     Mode, Notifier, OpenAccMode, OpenFlags, Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData,
     ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request,
     SecurityContext, SetAttr, TimeOrNow, WriteFlags,
@@ -69,13 +70,11 @@ fn timespec(time: Option<TimeOrNow>) -> Timespec {
             tv_sec: 0,
             tv_nsec: UTIME_NOW,
         },
-        Some(TimeOrNow::SpecificTime(time)) => {
-            let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-            Timespec {
-                tv_sec: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
-                tv_nsec: i64::from(since.subsec_nanos()),
-            }
+        Some(TimeOrNow::SpecificTime(time)) => match time.duration_since(UNIX_EPOCH) {
+            Ok(since) => Timespec::try_from(since),
+            Err(before) => Timespec::try_from(before.duration()).map(|until| -until),
         }
+        .unwrap_or_default(),
     }
 }
 
@@ -205,13 +204,24 @@ impl Live {
         Ok((state, made))
     }
 
-    fn own_copy(&self, path: &Path, empty: bool) -> Done<RwLockWriteGuard<'_, State>> {
+    fn own_copy(&self, ino: INodeNo, path: &Path, empty: bool) -> Done<RwLockWriteGuard<'_, State>> {
         if !empty {
             self.overlay.fetch(path).map_err(|error| failed(path, error))?;
         }
         let (state, ()) =
             self.changing(path, |state| self.overlay.make_own(state, path, empty))?;
+        self.follow(&state.held, ino, path)?;
         Ok(state)
+    }
+
+    fn follow(&self, held: &Held, ino: INodeNo, path: &Path) -> Done<()> {
+        let mut open = self.open.write().unwrap_or_else(PoisonError::into_inner);
+        for (_, reading) in open.values_mut().filter(|(of, _)| *of == ino) {
+            if matches!(**reading, Open::Blob(..)) {
+                *reading = Arc::new(self.open_at(held, (ino, path), None)?);
+            }
+        }
+        Ok(())
     }
 
     fn open_file(&self, ino: INodeNo, flags: OpenFlags) -> Done<FileHandle> {
@@ -219,7 +229,7 @@ impl Live {
         let empties = flags.0 & rustix::fs::OFlags::TRUNC.bits().cast_signed() != 0;
         let writes = flags.acc_mode() != OpenAccMode::O_RDONLY || empties;
         if writes {
-            let state = self.own_copy(&path, empties)?;
+            let state = self.own_copy(ino, &path, empties)?;
             let open = self.open_at(&state.held, (ino, &path), Some(empties))?;
             return Ok(self.keep(ino, open));
         }
@@ -297,7 +307,7 @@ impl Live {
         let path = self.path(ino)?;
         let bad = |error| failed(&path, error);
         if new.size.is_some() || new.mode.is_some() || retimed {
-            let _state = self.own_copy(&path, new.size == Some(0))?;
+            let _state = self.own_copy(ino, &path, new.size == Some(0))?;
             let place = self.overlay.own(&path);
             if let Some(size) = new.size {
                 OpenOptions::new().write(true).open(&place).and_then(|f| f.set_len(size)).map_err(bad)?;
@@ -386,6 +396,13 @@ macro_rules! answer {
 }
 
 impl Filesystem for LiveFs {
+    fn init(&mut self, _: &Request, config: &mut KernelConfig) -> io::Result<()> {
+        if config.add_capabilities(InitFlags::FUSE_ATOMIC_O_TRUNC).is_err() {
+            tracing::debug!("files are fetched before they are replaced");
+        }
+        Ok(())
+    }
+
     fn lookup(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let state = self.0.overlay.look();
         let found = self
@@ -529,13 +546,18 @@ impl Filesystem for LiveFs {
             let from = self.0.path(parent)?.join(name);
             let to = self.0.path(new_parent)?.join(new_name);
             self.0.overlay.fetch(&from).map_err(|error| failed(&from, error))?;
-            let (_state, ()) = self.0.changing(&from, |state| {
+            let (state, ()) = self.0.changing(&from, |state| {
                 self.0.overlay.rename(state, &from, &to, flags.is_empty())
             })?;
-            if from != to {
-                self.0.names().rename((parent.0, name), (new_parent.0, new_name));
+            if from == to {
+                return Ok(());
             }
-            Ok(())
+            let moved = self.0.names().find(&from);
+            self.0.names().rename((parent.0, name), (new_parent.0, new_name));
+            match moved {
+                Some((_, ino)) => self.0.follow(&state.held, INodeNo(ino), &to),
+                None => Ok(()),
+            }
         };
         answer!(reply, done(), |()| reply.ok());
     }
