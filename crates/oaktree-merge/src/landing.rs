@@ -50,6 +50,7 @@ pub struct Landed<'a> {
     pub objects: &'a [ObjectId],
     pub tree_id: ObjectId,
     pub parent: Option<ObjectId>,
+    pub starts_at: Option<ObjectId>,
 }
 
 pub type Attachment =
@@ -394,6 +395,7 @@ impl LandingCoordinator {
                 repo_ns,
                 target_ref,
                 expected_tip: tip,
+                starts_at: start.filter(|_| tip.is_none()),
             };
             let receipts = self.commit(target, &steps, &object_ids)?;
             if let Err(error) = self.remember(&staged, &records) {
@@ -456,6 +458,7 @@ pub struct LandingTarget<'a> {
     pub repo_ns: &'a str,
     pub target_ref: &'a str,
     pub expected_tip: Option<ObjectId>,
+    pub starts_at: Option<ObjectId>,
 }
 
 pub struct LandingStep<'a> {
@@ -545,6 +548,7 @@ impl LandingCoordinator {
                             objects: object_ids,
                             tree_id: step.stack.tree,
                             parent,
+                            starts_at: target.starts_at.filter(|_| parent.is_none()),
                         },
                     )?;
                 }

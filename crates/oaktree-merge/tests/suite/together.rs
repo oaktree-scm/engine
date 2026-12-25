@@ -58,7 +58,10 @@ fn one_landing_that_cannot_be_kept_does_not_take_the_others_down() -> TestResult
             Err(MergeError::Coordination(why)) if index == 1 => {
                 assert_eq!(why, "this one cannot be kept");
             }
-            outcome => assert_ne!((index, landed(outcome?)?.batch_size), (1, 1)),
+            outcome => {
+                assert_ne!(index, 1, "what could not be kept was kept");
+                assert_eq!(landed(outcome?)?.batch_size, 1);
+            }
         }
     }
     let tip = fx.engine.catalog().get_ref(REPO, MAIN)?.ok_or("nothing landed")?;
