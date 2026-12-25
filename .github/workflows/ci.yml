@@ -10,6 +10,6 @@ permissions:
 
 jobs:
   check:
-    uses: oaktree-scm/guard/.github/workflows/check.yml@v0.1.0
+    uses: oaktree-scm/guard/.github/workflows/check.yml@v0.1.1
     with:
       packages: fuse3
