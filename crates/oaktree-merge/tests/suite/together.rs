@@ -126,6 +126,37 @@ fn additions_combine_only_on_request() {
 }
 
 #[test]
+fn both_additions_land_only_in_code_and_only_where_the_repository_says_so() -> TestResult {
+    let function = |name: &str| format!("fn {name}() {{\n    {name}2();\n}}\n");
+    for (path, combine, lands) in
+        [("lib.rs", true, true), ("lib.rs", false, false), ("notes.txt", true, false)]
+    {
+        let fx = Fixture::new()?;
+        let policy = LandingPolicy {
+            allow_additive_block_automerge: combine,
+            ..LandingPolicy::default()
+        };
+        let base = fx.land_edits(&[], &[Edit::Write(path, "mod a;\n")])?;
+        let grown = |name: &str| {
+            fx.changeset(&[base], &[Edit::Write(path, &format!("mod a;\n{}", function(name)))])
+        };
+        let (one, two) = (grown("one")?, grown("two")?);
+        landed(fx.coordinator.land_with_policy(single(MAIN, one, "alice"), &policy)?)?;
+        let outcome = fx.coordinator.land_with_policy(single(MAIN, two, "bob"), &policy)?;
+        let tip = fx.engine.catalog().get_ref(REPO, MAIN)?.ok_or("nothing landed")?;
+        let mut wanted = format!("mod a;\n{}", function("one"));
+        if lands {
+            landed(outcome)?;
+            wanted.push_str(&function("two"));
+        } else {
+            assert!(matches!(outcome, LandOutcome::Conflicted { .. }), "{path} {combine}");
+        }
+        assert_eq!(fx.files(&tip)?[path], wanted);
+    }
+    Ok(())
+}
+
+#[test]
 fn links_that_leave_the_project_are_refused() -> TestResult {
     let fx = Fixture::new()?;
     let target = b"../../etc/passwd";
