@@ -1,7 +1,7 @@
 use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, files, landed, single};
 use oaktree_core::RepoPath;
 use oaktree_merge::{
-    LandCandidate, LandOutcome, LandReceipt, LandRequest, LandingPolicy, MergeError, PathConflict,
+    LandOutcome, LandReceipt, LandRequest, LandingPolicy, MergeError, PathConflict,
 };
 use std::sync::Arc;
 
@@ -93,14 +93,7 @@ fn a_stack_lands_whole_or_not_at_all() -> TestResult {
         starts_at: None,
         repo_ns: REPO.to_string(),
         target_ref: MAIN.to_string(),
-        stack: stack
-            .into_iter()
-            .map(|changeset| LandCandidate {
-                changeset,
-                author_public_key: None,
-                is_vouched: false,
-            })
-            .collect(),
+        stack,
         principal: "alice".to_string(),
         landed_at_ns: 0,
         dry_run: false,

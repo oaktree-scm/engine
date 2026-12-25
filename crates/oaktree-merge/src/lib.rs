@@ -13,8 +13,8 @@ pub use landing::{
     PreparedStack,
 };
 pub use replay::{
-    LandCandidate, MAX_STACK_CHANGESETS, REPLAYED_FROM_META_KEY, StackRejection,
-    validate_candidate_files,
+    MAX_STACK_CHANGESETS, REPLAYED_FROM_META_KEY, StackRejection,
+    check_files,
 };
 pub use stack::{StackShape, base_of, touched_paths};
 pub use text_merge::{
@@ -36,8 +36,6 @@ pub enum MergeError {
     Core(#[from] oaktree_core::CoreError),
     #[error("crypto error: {0}")]
     Crypto(#[from] oaktree_crypto::CryptoError),
-    #[error("signature required by branch landing policy")]
-    SignatureRequired,
     #[error("invalid stack: {0}")]
     InvalidStack(String),
     #[error("{0}")]

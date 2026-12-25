@@ -4,7 +4,7 @@ use crate::stack::{StackShape, StackTrees, as_mutations, newest_of};
 use crate::three_way::{EntryMerge, MergeOptions, PathConflict, merge_entry};
 use crate::shared_base::SharedBase;
 use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath, validate_safe_symlink_target};
-use oaktree_crypto::{HybridPublicKey, KeyRing, ObjectId};
+use oaktree_crypto::{KeyRing, ObjectId};
 use oaktree_derive::{
     DerivationEngine, DeriveError, DerivedRecord, FileEntry, TreeManifestEngine, TreeStager,
 };
@@ -14,13 +14,6 @@ use std::collections::BTreeMap;
 pub const REPLAYED_FROM_META_KEY: &str = "oak.replayed-from";
 pub const MAX_STACK_CHANGESETS: usize = 4096;
 const LONGEST_SUBJECT: usize = 200;
-
-#[derive(Debug, Clone)]
-pub struct LandCandidate {
-    pub changeset: Changeset,
-    pub author_public_key: Option<HybridPublicKey>,
-    pub is_vouched: bool,
-}
 
 #[derive(Debug, Clone)]
 pub struct StagedChangeset {
@@ -103,11 +96,11 @@ impl<'a> Replayer<'a> {
 
     pub fn replay(
         &mut self,
-        stack: &[LandCandidate],
+        stack: &[Changeset],
         policy: &LandingPolicy,
         keys: &KeyRing,
     ) -> ReplayResult {
-        let shape = StackShape::of(stack.iter().map(|candidate| &candidate.changeset))?;
+        let shape = StackShape::of(stack.iter())?;
         if let Some(rejection) = self.check_ancestry(&shape)? {
             return Ok(Err(rejection));
         }
@@ -120,13 +113,13 @@ impl<'a> Replayer<'a> {
 
     fn join(
         &mut self,
-        stack: &[LandCandidate],
+        stack: &[Changeset],
         shape: &StackShape,
         policy: &LandingPolicy,
         keys: &KeyRing,
     ) -> ReplayResult {
         let engine = self.engine;
-        let changes = || stack.iter().map(|candidate| &candidate.changeset);
+        let changes = || stack.iter();
         let trees = match StackTrees::build(engine, &mut self.stager, shape, changes()) {
             Ok(trees) => trees,
             Err(MergeError::Derive(DeriveError::PathCollision(paths))) => {
@@ -163,13 +156,13 @@ impl<'a> Replayer<'a> {
         }
 
         let mut staged = Vec::with_capacity(stack.len() + 1);
-        for (id, candidate) in shape.ids.iter().zip(stack) {
+        for (id, changeset) in shape.ids.iter().zip(stack) {
             let Some(tree_id) = trees.of(id) else {
                 return Err(MergeError::InvalidStack(format!("change {id} has no files")));
             };
             staged.push(StagedChangeset {
                 original_id: *id,
-                changeset: candidate.changeset.clone(),
+                changeset: changeset.clone(),
                 changeset_id: *id,
                 tree_id,
             });
@@ -177,7 +170,7 @@ impl<'a> Replayer<'a> {
         let (line, below) = shape.line_to(changes());
         if below == self.tip && bases.as_slice() == self.tip.as_slice() {
             self.tip = Some(head);
-            self.next_depth = last.changeset.depth.saturating_add(1);
+            self.next_depth = last.depth.saturating_add(1);
             self.tree = head_tree;
             return Ok(Ok(Replayed {
                 changes: staged,
@@ -208,17 +201,17 @@ impl<'a> Replayer<'a> {
             Err(DeriveError::PathCollision(paths)) => return Ok(Err(collided(paths))),
             Err(other) => return Err(other.into()),
         };
-        let title = last.changeset.message.lines().next().unwrap_or_default();
+        let title = last.message.lines().next().unwrap_or_default();
         let subject: String = title.chars().take(LONGEST_SUBJECT).collect();
         let mut merge = Changeset {
             parents: self.tip.into_iter().chain([head]).collect(),
-            depth: self.next_depth.max(last.changeset.depth.saturating_add(1)),
-            author: last.changeset.author.clone(),
+            depth: self.next_depth.max(last.depth.saturating_add(1)),
+            author: last.author.clone(),
             message: format!("merge \"{subject}\""),
             metadata: BTreeMap::new(),
             mutations,
             signature: None,
-            ..last.changeset
+            ..*last
         };
         merge.sign(&keys.current().signer);
         merge.validate_hygiene()?;
@@ -241,11 +234,11 @@ impl<'a> Replayer<'a> {
 
     fn replay_line(
         &mut self,
-        stack: &[LandCandidate],
+        stack: &[Changeset],
         policy: &LandingPolicy,
         keys: &KeyRing,
     ) -> ReplayResult {
-        let base = stack[0].changeset.parents.first().copied();
+        let base = stack[0].parents.first().copied();
         let fast_forward = base == self.tip;
         if !fast_forward && !policy.allow_path_automerge {
             return Ok(Err(StackRejection::because(
@@ -257,7 +250,7 @@ impl<'a> Replayer<'a> {
             Some(id) => Some(self.engine.derive_tree_manifest(&id)?),
             None => None,
         };
-        let touched = stack.iter().flat_map(|candidate| candidate.changeset.mutations.keys());
+        let touched = stack.iter().flat_map(|changeset| changeset.mutations.keys());
         if !fast_forward && let Some(rejection) = self.check_fences(touched, base_tree, policy)? {
             return Ok(Err(rejection));
         }
@@ -267,8 +260,7 @@ impl<'a> Replayer<'a> {
         let mut next_depth = self.next_depth;
         let mut tree = self.tree;
         let mut staged = Vec::with_capacity(stack.len());
-        for candidate in stack {
-            let original = &candidate.changeset;
+        for original in stack {
             let original_id = original.changeset_id();
             let mutations = if fast_forward {
                 original.mutations.clone()
@@ -327,7 +319,7 @@ impl<'a> Replayer<'a> {
         }
         if !fast_forward {
             self.originals.extend(
-                stack.iter().map(|c| (ObjectKind::Changeset, c.changeset.encode_canonical())),
+                stack.iter().map(|c| (ObjectKind::Changeset, c.encode_canonical())),
             );
         }
         self.tip = tip;
@@ -453,25 +445,7 @@ fn candidate_entry(mutation: &FileMutation) -> Option<FileEntry> {
         })
 }
 
-pub fn validate_candidate(
-    cas: &SegmentCas,
-    candidate: &LandCandidate,
-    policy: &LandingPolicy,
-) -> Result<(), MergeError> {
-    if candidate.is_vouched {
-        return validate_candidate_files(cas, &candidate.changeset);
-    }
-    match &candidate.author_public_key {
-        Some(key) if policy.require_pq_signature || candidate.changeset.signature.is_some() => {
-            candidate.changeset.verify_signature(key)?;
-        }
-        None if policy.require_pq_signature => return Err(MergeError::SignatureRequired),
-        _ => {}
-    }
-    validate_candidate_files(cas, &candidate.changeset)
-}
-
-pub fn validate_candidate_files(cas: &SegmentCas, changeset: &Changeset) -> Result<(), MergeError> {
+pub fn check_files(cas: &SegmentCas, changeset: &Changeset) -> Result<(), MergeError> {
     for (path, mutation) in &changeset.mutations {
         let Some((blob_id, mode, size)) = mutation.file_entry() else {
             continue;

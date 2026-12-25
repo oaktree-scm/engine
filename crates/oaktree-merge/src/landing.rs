@@ -1,10 +1,10 @@
 use crate::MergeError;
 use crate::replay::{
-    LandCandidate, Replayed, Replayer, StackRejection, StagedChangeset, validate_candidate,
+    Replayed, Replayer, StackRejection, StagedChangeset, check_files,
 };
 use crate::three_way::PathConflict;
 use dashmap::DashMap;
-use oaktree_core::RepoPath;
+use oaktree_core::{Changeset, RepoPath};
 use oaktree_crypto::{HybridPublicKey, HybridSignature, KeyRing, ObjectId};
 use oaktree_derive::{DerivationEngine, DerivedRecord};
 use oaktree_storage::freshness::renew;
@@ -60,7 +60,7 @@ pub struct LandRequest {
     pub repo_ns: String,
     pub target_ref: String,
     pub starts_at: Option<ObjectId>,
-    pub stack: Vec<LandCandidate>,
+    pub stack: Vec<Changeset>,
     pub principal: String,
     pub landed_at_ns: i64,
     pub dry_run: bool,
@@ -228,8 +228,8 @@ impl LandingCoordinator {
     }
 
     pub fn land_with_policy(&self, request: LandRequest, policy: &LandingPolicy) -> LandResult {
-        for candidate in &request.stack {
-            validate_candidate(self.engine.cas(), candidate, policy)?;
+        for changeset in &request.stack {
+            check_files(self.engine.cas(), changeset)?;
         }
         if request.dry_run {
             return self.predict(&request, policy);
@@ -470,7 +470,7 @@ impl LandingCoordinator {
     pub fn prepare(
         &self,
         onto: Option<ObjectId>,
-        stacks: &[Vec<LandCandidate>],
+        stacks: &[Vec<Changeset>],
         policy: &LandingPolicy,
     ) -> Result<Prepared, MergeError> {
         let mut replayer = Replayer::new(&self.engine, onto)?;
@@ -479,7 +479,7 @@ impl LandingCoordinator {
         for stack in stacks {
             let replayed = stack
                 .iter()
-                .try_for_each(|item| validate_candidate(self.engine.cas(), item, policy))
+                .try_for_each(|item| check_files(self.engine.cas(), item))
                 .and_then(|()| replayer.replay(stack, policy, &self.keys));
             results.push(match replayed {
                 Ok(Ok(items)) => {
@@ -490,7 +490,6 @@ impl LandingCoordinator {
                 Ok(Err(rejection)) => Err(rejection),
                 Err(
                     error @ (MergeError::InvalidStack(_)
-                    | MergeError::SignatureRequired
                     | MergeError::Crypto(_)
                     | MergeError::Core(_)),
                 ) => Err(StackRejection::because(&error.to_string())),

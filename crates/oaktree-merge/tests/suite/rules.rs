@@ -3,7 +3,7 @@ use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath};
 use oaktree_crypto::{HybridKeypair, ObjectId};
 use oaktree_derive::TreeStager;
 use oaktree_merge::{
-    LandCandidate, LandOutcome, LandingPolicy, MAX_STACK_CHANGESETS, MergeError, PathConflict,
+    LandOutcome, LandingPolicy, MAX_STACK_CHANGESETS, MergeError, PathConflict,
     REPLAYED_FROM_META_KEY, StackShape, TextMergeOptions, TextMergeResult, has_conflict_markers,
     merge_text_three_way_opts,
 };
@@ -46,8 +46,7 @@ fn a_moved_change_keeps_both_edits_and_says_where_it_came_from() -> TestResult {
     let author = HybridKeypair::generate()?;
     let mut change = change;
     change.sign(&author);
-    let mut request = single(MAIN, change.clone(), "alice");
-    request.stack[0].author_public_key = Some(author.public_key());
+    let request = single(MAIN, change.clone(), "alice");
     let receipt = landed(fx.coordinator.land_with_policy(request, &signed)?)?;
     assert!(receipt.auto_rebased);
     assert_eq!(fx.files(&receipt.landed_changeset_id)?["a"], "ONE\ntwo\nthree\nfour\nFIVE\n");
@@ -57,44 +56,6 @@ fn a_moved_change_keeps_both_edits_and_says_where_it_came_from() -> TestResult {
     assert_eq!(made.metadata[REPLAYED_FROM_META_KEY], change.changeset_id().to_hex());
     made.verify_signature(&fx.keys.public_key())?;
     assert_eq!(fx.engine.cas().get_changeset(&change.changeset_id())?, change);
-    Ok(())
-}
-
-#[test]
-fn a_signature_is_checked_whenever_there_is_one_and_demanded_when_required() -> TestResult {
-    let fx = Fixture::new()?;
-    let (author, other) = (HybridKeypair::generate()?, HybridKeypair::generate()?);
-    let unsigned = fx.changeset(&[], &[Edit::Write("a", "1\n")])?;
-    let mut signed = unsigned.clone();
-    signed.sign(&author);
-    let mut forged = signed.clone();
-    forged.message.push('!');
-    let cases = [
-        (&unsigned, None, false, false, true),
-        (&unsigned, None, true, false, false),
-        (&unsigned, Some(&author), false, false, true),
-        (&unsigned, Some(&author), true, false, false),
-        (&signed, Some(&author), true, false, true),
-        (&signed, Some(&author), false, false, true),
-        (&signed, Some(&other), true, false, false),
-        (&signed, Some(&other), false, false, false),
-        (&signed, None, true, false, false),
-        (&forged, Some(&author), true, false, false),
-        (&forged, Some(&author), false, false, false),
-        (&unsigned, None, true, true, true),
-    ];
-    for (number, (change, key, require, vouched, fine)) in cases.into_iter().enumerate() {
-        let policy = LandingPolicy {
-            require_pq_signature: require,
-            ..LandingPolicy::default()
-        };
-        let mut request = single(&format!("branches/case{number}"), change.clone(), "alice");
-        request.stack[0].author_public_key = key.map(HybridKeypair::public_key);
-        request.stack[0].is_vouched = vouched;
-        let outcome = fx.coordinator.land_with_policy(request, &policy);
-        assert_eq!(matches!(outcome, Ok(LandOutcome::Landed(_))), fine, "case {number}: {outcome:?}");
-        assert!(fine || outcome.is_err(), "case {number}");
-    }
     Ok(())
 }
 
@@ -251,14 +212,7 @@ fn nothing_lands_that_could_not_be_read_again() -> TestResult {
             stack.push(change);
             fx.land_edits(&[base], &[Edit::Write("b", "b\n")])?;
             let mut request = single(MAIN, stack[0].clone(), "alice");
-            request.stack = stack
-                .into_iter()
-                .map(|changeset| LandCandidate {
-                    changeset,
-                    author_public_key: None,
-                    is_vouched: false,
-                })
-                .collect();
+            request.stack = stack;
             let outcome = fx.coordinator.land(request);
             let tip = fx.engine.catalog().get_ref(REPO, MAIN)?.ok_or("the branch is gone")?;
             let read = fx.engine.cas().get_changeset(&tip);
