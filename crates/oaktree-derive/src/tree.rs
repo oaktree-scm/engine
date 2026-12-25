@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use oaktree_core::{
-    CanonicalReader, CanonicalWriter, Changeset, FileMode, FileMutation, MAX_SEGMENT_BYTES, RepoPath,
+    CanonicalReader, CanonicalWriter, Changeset, CoreError, FileMode, FileMutation, MAX_SEGMENT_BYTES, RepoPath,
 };
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
 use oaktree_storage::{DerivedSlot, MvccCatalog, ObjectKind, SegmentCas};
@@ -59,7 +59,7 @@ impl DirectoryNode {
                 "invalid directory node version".to_string(),
             )));
         }
-        let count = r.read_count(500_000)?;
+        let count = r.read_count(MOST_NAMES_IN_A_FOLDER)?;
         let mut entries = BTreeMap::new();
         for _ in 0..count {
             let name = r.read_string(MAX_SEGMENT_BYTES)?;
@@ -101,6 +101,7 @@ pub enum TreeDiffChange {
 
 pub type DerivedRecord = (DerivedSlot, ObjectId, String, ObjectId);
 
+const MOST_NAMES_IN_A_FOLDER: usize = 500_000;
 const MOST_ENTRIES_KEPT: usize = 200_000;
 
 #[derive(Default)]
@@ -260,18 +261,24 @@ impl<'a> TreeStager<'a> {
         }
         Ok(match root {
             Some(id) => id,
-            None => self.stage_directory(DirectoryNode::default()),
+            None => self.stage_directory(DirectoryNode::default())?,
         })
     }
 
-    fn stage_directory(&mut self, node: DirectoryNode) -> ObjectId {
+    fn stage_directory(&mut self, node: DirectoryNode) -> Result<ObjectId, DeriveError> {
+        if node.entries.len() > MOST_NAMES_IN_A_FOLDER {
+            return Err(DeriveError::Core(CoreError::TooLarge(format!(
+                "one folder may hold at most {MOST_NAMES_IN_A_FOLDER} names, not {}",
+                node.entries.len()
+            ))));
+        }
         let encoded = node.encode_canonical();
         let id = hash_domain(HashDomain::Tree, &encoded);
         if let std::collections::hash_map::Entry::Vacant(slot) = self.directories.entry(id) {
             slot.insert(Arc::new(node));
             self.pending.push((ObjectKind::TreeNode, encoded));
         }
-        id
+        Ok(id)
     }
 
     fn apply_directory(
@@ -354,7 +361,7 @@ impl<'a> TreeStager<'a> {
         if dir.entries.is_empty() {
             Ok(None)
         } else {
-            Ok(Some(self.stage_directory(dir)))
+            Ok(Some(self.stage_directory(dir)?))
         }
     }
 }

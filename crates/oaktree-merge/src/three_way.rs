@@ -102,6 +102,7 @@ pub enum MergeOutcome {
     },
 }
 
+const LARGEST_MERGED: u64 = 64 << 20;
 pub const ORIGINAL_AUTHOR_META_KEY: &str = "oak.original-author";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,7 +193,8 @@ pub fn merge_entry(
     if base_blob == Some(o.blob_id) {
         return Ok(EntryMerge::Take(upsert(FileEntry { mode, ..t })));
     }
-    if options.refuse_content_merge {
+    let is_large = |file: FileEntry| file.size > LARGEST_MERGED;
+    if options.refuse_content_merge || [Some(o), Some(t), base].into_iter().flatten().any(is_large) {
         return Ok(unmergeable);
     }
     let base_bytes = match base_blob {

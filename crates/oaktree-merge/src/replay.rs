@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 pub const REPLAYED_FROM_META_KEY: &str = "oak.replayed-from";
 pub const MAX_STACK_CHANGESETS: usize = 4096;
+const LONGEST_SUBJECT: usize = 200;
 
 #[derive(Debug, Clone)]
 pub struct LandCandidate {
@@ -207,7 +208,8 @@ impl<'a> Replayer<'a> {
             Err(DeriveError::PathCollision(paths)) => return Ok(Err(collided(paths))),
             Err(other) => return Err(other.into()),
         };
-        let subject = last.changeset.message.lines().next().unwrap_or_default();
+        let title = last.changeset.message.lines().next().unwrap_or_default();
+        let subject: String = title.chars().take(LONGEST_SUBJECT).collect();
         let mut merge = Changeset {
             parents: self.tip.into_iter().chain([head]).collect(),
             depth: self.next_depth.max(last.changeset.depth.saturating_add(1)),
@@ -219,6 +221,7 @@ impl<'a> Replayer<'a> {
             ..last.changeset
         };
         merge.sign(&keys.current().signer);
+        merge.validate_hygiene()?;
         let changeset_id = merge.changeset_id();
         self.tip = Some(changeset_id);
         self.next_depth = merge.depth.saturating_add(1);
@@ -308,6 +311,7 @@ impl<'a> Replayer<'a> {
                 if policy.require_pq_signature {
                     changeset.sign(&keys.current().signer);
                 }
+                changeset.validate_hygiene()?;
                 changeset
             };
             next_depth = changeset.depth.saturating_add(1);

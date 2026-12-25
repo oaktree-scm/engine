@@ -325,15 +325,7 @@ impl Overlay {
         let mut out = OpenOptions::new().write(true).create_new(true).mode(mode).open(to)?;
         out.set_permissions(Permissions::from_mode(mode))?;
         if !empty {
-            let mut outcome = Ok(());
-            self.cas
-                .read_blob(&file.blob_id, &mut |bytes| {
-                    if outcome.is_ok() {
-                        outcome = out.write_all(bytes);
-                    }
-                })
-                .map_err(io::Error::other)?;
-            outcome?;
+            self.cas.copy_blob(&file.blob_id, &mut out).map_err(io::Error::other)?;
             out.set_times(FileTimes::new().set_modified(time))?;
         }
         Ok(())

@@ -6,7 +6,6 @@ use oaktree_storage::SegmentCas;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
-use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
@@ -40,13 +39,7 @@ pub fn write_tree(
                 continue;
             }
             let mut to = File::options().write(true).create_new(true).open(&place)?;
-            let mut outcome: io::Result<()> = Ok(());
-            total += cas.read_blob(&file.blob_id, &mut |bytes| {
-                if outcome.is_ok() {
-                    outcome = to.write_all(bytes);
-                }
-            })?;
-            outcome?;
+            total += cas.copy_blob(&file.blob_id, &mut to)?;
             let mode = if file.mode == FileMode::Executable { 0o755 } else { 0o644 };
             to.set_permissions(Permissions::from_mode(mode))?;
             to.set_modified(file_time())?;

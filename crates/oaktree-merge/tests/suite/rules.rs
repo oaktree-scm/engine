@@ -1,8 +1,9 @@
-use crate::support::{Edit, Fixture, MAIN, TestResult, landed, single};
-use oaktree_core::{Changeset, RepoPath};
+use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, landed, single};
+use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath};
 use oaktree_crypto::{HybridKeypair, ObjectId};
+use oaktree_derive::TreeStager;
 use oaktree_merge::{
-    LandOutcome, LandingPolicy, MAX_STACK_CHANGESETS, MergeError, PathConflict,
+    LandCandidate, LandOutcome, LandingPolicy, MAX_STACK_CHANGESETS, MergeError, PathConflict,
     REPLAYED_FROM_META_KEY, StackShape, TextMergeOptions, TextMergeResult, has_conflict_markers,
     merge_text_three_way_opts,
 };
@@ -220,4 +221,73 @@ fn only_a_whole_set_of_markers_counts_as_unsettled() {
     assert!(!holds(&["Title", "=======", "text"]));
     assert!(!holds(&["<<<<<<< someone", "=======", ">>>>>>> else"]));
     assert!(!holds(&[]));
+}
+
+#[test]
+fn nothing_lands_that_could_not_be_read_again() -> TestResult {
+    let long = "t".repeat(1 << 20);
+    let many = |n: usize| (0..n).map(|n| (format!("k{n}"), "v".to_string())).collect();
+    for (what, message, metadata) in
+        [("a long title", long, many(0)), ("many notes", "m".to_string(), many(1024))]
+    {
+        for is_merge in [false, true] {
+            let fx = Fixture::new()?;
+            let base = fx.land_edits(&[], &[Edit::Write("a", "a\n")])?;
+            let mut stack = Vec::new();
+            let mut parents = vec![base];
+            if is_merge {
+                for name in ["left", "right"] {
+                    stack.push(fx.changeset(&[base], &[Edit::Write(name, "x\n")])?);
+                }
+                parents = stack.iter().map(Changeset::changeset_id).collect();
+                for change in &stack {
+                    fx.engine.cas().put_changeset(change)?;
+                }
+            }
+            let brought = if is_merge { "right" } else { "c" };
+            let mut change = fx.changeset(&parents, &[Edit::Write(brought, "x\n")])?;
+            change.message.clone_from(&message);
+            change.metadata.clone_from(&metadata);
+            stack.push(change);
+            fx.land_edits(&[base], &[Edit::Write("b", "b\n")])?;
+            let mut request = single(MAIN, stack[0].clone(), "alice");
+            request.stack = stack
+                .into_iter()
+                .map(|changeset| LandCandidate {
+                    changeset,
+                    author_public_key: None,
+                    is_vouched: false,
+                })
+                .collect();
+            let outcome = fx.coordinator.land(request);
+            let tip = fx.engine.catalog().get_ref(REPO, MAIN)?.ok_or("the branch is gone")?;
+            let read = fx.engine.cas().get_changeset(&tip);
+            assert!(read.is_ok(), "{what}, merge {is_merge}: {:?} after {outcome:?}", read.err());
+            assert!(fx.files(&tip)?.len() >= 2);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_folder_with_too_many_names_is_refused_before_anything_is_kept() -> TestResult {
+    let fx = Fixture::new()?;
+    let mut stager = TreeStager::new(fx.engine.cas());
+    let file = FileMutation::Upsert {
+        blob_id: stager.stage_blob(b"x".to_vec()),
+        mode: FileMode::Regular,
+        size: 1,
+    };
+    let mut files = std::collections::BTreeMap::new();
+    for number in 0..500_000 {
+        files.insert(RepoPath::new(format!("d/{number}"))?, file.clone());
+    }
+    let tree = stager.apply(None, &files)?;
+    fx.engine.cas().put_batch(&stager.take_pending())?;
+    let path = RepoPath::new("d/499999")?;
+    assert!(TreeStager::new(fx.engine.cas()).file_at(Some(&tree), &path)?.is_some());
+    let one_more = [(RepoPath::new("d/more")?, file)].into_iter().collect();
+    let told = stager.apply(Some(tree), &one_more).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(told.contains("one folder may hold at most"), "{told}");
+    Ok(())
 }
