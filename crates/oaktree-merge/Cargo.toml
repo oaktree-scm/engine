@@ -9,10 +9,10 @@ workspace = true
 
 [dependencies]
 dashmap = { workspace = true }
-oaktree-core = { path = "../oaktree-core" }
-oaktree-crypto = { path = "../oaktree-crypto" }
+oaktree-core = { workspace = true }
+oaktree-crypto = { workspace = true }
 oaktree-derive = { path = "../oaktree-derive" }
-oaktree-storage = { path = "../oaktree-storage" }
+oaktree-storage = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true }
 smallvec = { workspace = true }

@@ -10,15 +10,18 @@ workspace = true
 [dependencies]
 dashmap = { workspace = true }
 fuser = { workspace = true }
-oaktree-core = { path = "../oaktree-core" }
-oaktree-crypto = { path = "../oaktree-crypto" }
+oaktree-core = { workspace = true }
+oaktree-crypto = { workspace = true }
 oaktree-derive = { path = "../oaktree-derive" }
-oaktree-storage = { path = "../oaktree-storage" }
+oaktree-storage = { workspace = true }
 rustix = { workspace = true, features = ["fs", "net", "process"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+[build-dependencies]
+oaktree-guard = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

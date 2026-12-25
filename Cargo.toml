@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/oaktree-derive",
+    "crates/oaktree-merge",
+    "crates/oaktree-mount",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+rust_2024_compatibility = { level = "deny", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[workspace.dependencies]
+oaktree-core = { git = "https://github.com/oaktree-scm/core", tag = "v0.1.0" }
+oaktree-crypto = { git = "https://github.com/oaktree-scm/core", tag = "v0.1.0" }
+oaktree-guard = { git = "https://github.com/oaktree-scm/guard", tag = "v0.1.0" }
+oaktree-storage = { git = "https://github.com/oaktree-scm/storage", tag = "v0.1.0" }
+dashmap = "6.2.1"
+fuser = "0.23.0"
+proptest = "1.12.0"
+rayon = "1.12.0"
+rustix = { version = "1.1.7", features = ["fs"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+smallvec = { version = "1.16.7", features = ["serde"] }
+tempfile = "3"
+thiserror = "2.0.24"
+tracing = "0.1.45"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+overflow-checks = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
