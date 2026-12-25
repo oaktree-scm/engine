@@ -8,9 +8,33 @@ use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 const TOGETHER: usize = 512;
+
+pub fn make_room(root: &Path, path: &RepoPath) -> io::Result<PathBuf> {
+    let mut place = root.to_path_buf();
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        place.push(part);
+        let is_last = parts.peek().is_none();
+        let is_folder = match fs::symlink_metadata(&place) {
+            Ok(found) => Some(found.is_dir()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        match is_folder {
+            Some(true) if is_last => fs::remove_dir_all(&place)?,
+            Some(false) => fs::remove_file(&place)?,
+            _ => {}
+        }
+        if !is_last && is_folder != Some(true) {
+            fs::create_dir(&place)?;
+        }
+    }
+    Ok(place)
+}
 
 pub fn write_tree(
     cas: &SegmentCas,

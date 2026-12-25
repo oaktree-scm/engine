@@ -38,6 +38,13 @@ impl FileStamp {
         })
     }
 
+    pub fn is_only_renamed(&self, before: &Self) -> bool {
+        Self {
+            ctime_ns: before.ctime_ns,
+            ..*self
+        } == *before
+    }
+
     pub fn at(path: &Path) -> Option<Self> {
         fs::symlink_metadata(path).ok().and_then(|meta| Self::of(&meta))
     }

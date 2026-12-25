@@ -18,7 +18,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const FOREVER: Duration = Duration::from_secs(365 * 24 * 3600);
@@ -199,42 +199,54 @@ impl Live {
         &self,
         path: &Path,
         change: impl FnOnce(&mut State) -> io::Result<T>,
-    ) -> Done<(std::sync::RwLockWriteGuard<'_, State>, T)> {
+    ) -> Done<(RwLockWriteGuard<'_, State>, T)> {
         let mut state = self.overlay.change();
         let made = change(&mut state).map_err(|error| failed(path, error))?;
         Ok((state, made))
     }
 
-    fn own_copy(&self, path: &Path, empty: bool) -> Done<()> {
+    fn own_copy(&self, path: &Path, empty: bool) -> Done<RwLockWriteGuard<'_, State>> {
         if !empty {
             self.overlay.fetch(path).map_err(|error| failed(path, error))?;
         }
-        let (_state, ()) =
+        let (state, ()) =
             self.changing(path, |state| self.overlay.make_own(state, path, empty))?;
-        Ok(())
+        Ok(state)
     }
 
-    fn open_file(&self, ino: INodeNo, flags: OpenFlags) -> Done<Open> {
+    fn open_file(&self, ino: INodeNo, flags: OpenFlags) -> Done<FileHandle> {
         let path = self.path(ino)?;
-        let bad = |error| failed(&path, error);
         let empties = flags.0 & rustix::fs::OFlags::TRUNC.bits().cast_signed() != 0;
         let writes = flags.acc_mode() != OpenAccMode::O_RDONLY || empties;
         if writes {
-            self.own_copy(&path, empties)?;
-        } else {
-            self.overlay.fetch_ahead(&path).map_err(bad)?;
+            let state = self.own_copy(&path, empties)?;
+            let open = self.open_at(&state.held, (ino, &path), Some(empties))?;
+            return Ok(self.keep(ino, open));
         }
+        self.overlay.fetch_ahead(&path).map_err(|error| failed(&path, error))?;
         let state = self.overlay.look();
-        match self.overlay.find(&state.held, &path).map_err(bad)?.ok_or(Errno::ENOENT)? {
+        let open = self.open_at(&state.held, (ino, &path), None)?;
+        Ok(self.keep(ino, open))
+    }
+
+    fn open_at(
+        &self,
+        held: &Held,
+        (ino, path): (INodeNo, &Path),
+        empties: Option<bool>,
+    ) -> Done<Open> {
+        let bad = |error| failed(path, error);
+        let (writes, empties) = (empties.is_some(), empties == Some(true));
+        match self.overlay.find(held, path).map_err(bad)?.ok_or(Errno::ENOENT)? {
             Found::Below(DirEntry::Subdir { .. }) => Err(Errno::EISDIR),
             found @ Found::Below(DirEntry::File(file)) => {
-                let attributes = self.attributes(ino.0, &state.held, &path, &found)?;
+                let attributes = self.attributes(ino.0, held, path, &found)?;
                 Contents::open(&self.overlay.cas, &file.blob_id)
                     .map(|contents| Open::Blob(contents, attributes))
                     .map_err(|error| bad(io::Error::other(error)))
             }
             Found::Own(_) => {
-                let place = self.overlay.own(&path);
+                let place = self.overlay.own(path);
                 let open = |reads: bool| {
                     OpenOptions::new()
                         .read(reads)
@@ -285,7 +297,7 @@ impl Live {
         let path = self.path(ino)?;
         let bad = |error| failed(&path, error);
         if new.size.is_some() || new.mode.is_some() || retimed {
-            self.own_copy(&path, new.size == Some(0))?;
+            let _state = self.own_copy(&path, new.size == Some(0))?;
             let place = self.overlay.own(&path);
             if let Some(size) = new.size {
                 OpenOptions::new().write(true).open(&place).and_then(|f| f.set_len(size)).map_err(bad)?;
@@ -529,8 +541,8 @@ impl Filesystem for LiveFs {
     }
 
     fn open(&self, _: &Request, ino: INodeNo, flags: OpenFlags, _: bool, reply: ReplyOpen) {
-        answer!(reply, self.0.open_file(ino, flags), |open| {
-            reply.opened(self.0.keep(ino, open), FopenFlags::FOPEN_KEEP_CACHE);
+        answer!(reply, self.0.open_file(ino, flags), |handle| {
+            reply.opened(handle, FopenFlags::FOPEN_KEEP_CACHE);
         });
     }
 

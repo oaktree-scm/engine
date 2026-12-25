@@ -20,7 +20,7 @@ mod overlay;
 mod stamp;
 mod tree_fs;
 
-pub use checkout::write_tree;
+pub use checkout::{make_room, write_tree};
 pub use control::{Looked, look, take_step};
 pub use overlay::{Becomes, Point, Set, Step, own_files};
 pub use stamp::FileStamp;
