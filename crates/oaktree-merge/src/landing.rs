@@ -26,7 +26,7 @@ pub struct LandingPolicy {
     #[serde(default)]
     pub allow_additive_block_automerge: bool,
     pub fenced_prefixes: Vec<RepoPath>,
-    pub require_pq_signature: bool,
+    pub sign_every_copy: bool,
     pub group_commit_window_us: u64,
     pub max_batch_size: usize,
 }
@@ -38,7 +38,7 @@ impl Default for LandingPolicy {
             allow_hunk_automerge: true,
             allow_additive_block_automerge: false,
             fenced_prefixes: Vec::new(),
-            require_pq_signature: false,
+            sign_every_copy: false,
             group_commit_window_us: 250,
             max_batch_size: 128,
         }

@@ -39,10 +39,7 @@ fn a_moved_change_keeps_both_edits_and_says_where_it_came_from() -> TestResult {
     };
     assert_eq!(conflicts.iter().map(PathConflict::path).collect::<Vec<_>>(), [&RepoPath::new("a")?]);
 
-    let signed = LandingPolicy {
-        require_pq_signature: true,
-        ..LandingPolicy::default()
-    };
+    let signed = LandingPolicy::default();
     let author = HybridKeypair::generate()?;
     let mut change = change;
     change.sign(&author);

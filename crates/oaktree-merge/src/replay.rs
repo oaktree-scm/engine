@@ -300,7 +300,7 @@ impl<'a> Replayer<'a> {
                     .metadata
                     .entry(REPLAYED_FROM_META_KEY.to_string())
                     .or_insert_with(|| original_id.to_hex());
-                if policy.require_pq_signature {
+                if policy.sign_every_copy || original.signature.is_some() {
                     changeset.sign(&keys.current().signer);
                 }
                 changeset.validate_hygiene()?;
