@@ -1,7 +1,8 @@
 pub mod bisect;
 pub mod landing;
 pub mod replay;
-pub mod stack;
+mod shared_base;
+mod stack;
 pub mod text_merge;
 pub mod three_way;
 

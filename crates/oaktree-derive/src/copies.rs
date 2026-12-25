@@ -127,17 +127,17 @@ pub fn find_copies(
         let Some(tree) = tree else {
             continue;
         };
-        for (name, entry) in stager.directory(&tree)?.entries {
+        for (name, entry) in &stager.directory(&tree)?.entries {
             if let DirEntry::File(file) = entry
                 && neighbours < MOST_NEIGHBOURS
             {
                 let path = match &home {
-                    Some(home) => home.join(&name)?,
-                    None => RepoPath::new(&name)?,
+                    Some(home) => home.join(name)?,
+                    None => RepoPath::new(name)?,
                 };
                 sources.entry(path).or_insert_with(|| {
                     neighbours += 1;
-                    (file, false)
+                    (*file, false)
                 });
             }
         }

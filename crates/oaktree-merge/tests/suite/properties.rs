@@ -3,8 +3,8 @@ use oaktree_core::{FileMode, FileMutation, RepoPath};
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
 use oaktree_derive::{DeriveError, FileEntry, TreeManifestEngine, TreeStager};
 use oaktree_merge::{
-    MergeOutcome, PathConflict, TextMergeOptions, TextMergeResult, ThreeWayMerger,
-    merge_text_three_way_opts,
+    BisectStep, MergeOutcome, PathConflict, TextMergeOptions, TextMergeResult, ThreeWayMerger,
+    bisect_step, merge_text_three_way_opts,
 };
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -118,6 +118,119 @@ fn a_merge_keeps_both_changes_whole_or_asks_for_every_mix_of_file_states() -> Te
     Ok(())
 }
 
+type Held = Option<&'static str>;
+type Place = [Held; 2];
+
+fn settle(base: Option<Held>, ours: Held, theirs: Held) -> Option<Held> {
+    if ours == theirs || base == Some(theirs) {
+        Some(ours)
+    } else if base == Some(ours) {
+        Some(theirs)
+    } else {
+        None
+    }
+}
+
+fn settle_place(base: [Option<Held>; 2], ours: Place, theirs: Place) -> [Option<Held>; 2] {
+    let both = [0, 1].map(|n| settle(base[n], ours[n], theirs[n]));
+    match both {
+        [Some(Some(_)), Some(Some(_))] => [None, None],
+        fine => fine,
+    }
+}
+
+#[test]
+fn a_merge_after_two_earlier_merges_never_undoes_a_choice_for_every_mix() -> TestResult {
+    let fx = Fixture::new()?;
+    let states: [Place; 5] =
+        [[None, None], [Some("1\n"), None], [Some("2\n"), None], [Some("3\n"), None], [None, Some("x\n")]];
+    let mixes: Vec<[Place; 5]> = (0..states.len().pow(5))
+        .map(|n| [0, 1, 2, 3, 4].map(|digit| states[n / states.len().pow(digit) % states.len()]))
+        .collect();
+    let commit = |parents: &[ObjectId], before: Option<usize>, now: usize| -> TestResult<ObjectId> {
+        let mut names = Vec::new();
+        for (number, mix) in mixes.iter().enumerate() {
+            for (part, name) in [format!("f{number}"), format!("f{number}/x")].into_iter().enumerate() {
+                let was = before.and_then(|before| mix[before][part]);
+                if was != mix[now][part] {
+                    names.push((name, mix[now][part]));
+                }
+            }
+        }
+        let edits: Vec<Edit<'_>> = names
+            .iter()
+            .map(|(name, text)| text.map_or(Edit::Remove(name), |text| Edit::Write(name, text)))
+            .collect();
+        fx.commit(parents, &edits)
+    };
+    let root = commit(&[], None, 0)?;
+    let (left, right) = (commit(&[root], Some(0), 1)?, commit(&[root], Some(0), 2)?);
+    let ours = commit(&[left, right], Some(1), 3)?;
+    let theirs = commit(&[right, left], Some(2), 4)?;
+    assert_eq!(fx.engine.merge_bases(&ours, &theirs)?.len(), 2);
+
+    let MergeOutcome::Conflicted { conflicts, clean_mutations_from_ours: clean, .. } =
+        ThreeWayMerger::merge_changesets(&fx.engine, &ours, &theirs)?
+    else {
+        return Err("every mix merged".into());
+    };
+    let asked: BTreeSet<String> = conflicts.iter().map(|c| c.path().to_string()).collect();
+    let mut wrong = Vec::new();
+    let mut merged = 0;
+    for (number, mix) in mixes.iter().enumerate() {
+        let shared = settle_place(mix[0].map(Some), mix[1], mix[2]);
+        let wanted = settle_place(shared, mix[3], mix[4]);
+        let names = [format!("f{number}"), format!("f{number}/x")];
+        if names.iter().any(|name| asked.contains(name)) {
+            if !wanted.contains(&None) && (mix[3] == mix[4] || !shared.contains(&None)) {
+                wrong.push(format!("asked for nothing: {mix:?}"));
+            }
+            continue;
+        }
+        for (part, name) in names.iter().enumerate() {
+            let got = match clean.get(&RepoPath::new(name)?) {
+                None => mix[3][part].map(str::to_string),
+                Some(FileMutation::Upsert { blob_id, .. }) => {
+                    Some(String::from_utf8(fx.engine.cas().get_blob_bytes(blob_id)?)?)
+                }
+                Some(_) => None,
+            };
+            if wanted[part].map(|held| held.map(str::to_string)) != Some(got.clone()) {
+                wrong.push(format!("{name} became {got:?}: {mix:?}"));
+            }
+        }
+        merged += 1;
+    }
+    assert!(wrong.is_empty(), "{} wrong of {}, such as {:#?}", wrong.len(), mixes.len(), &wrong[..wrong.len().min(6)]);
+    assert!(merged > 1_000, "only {merged} merged");
+    Ok(())
+}
+
+#[test]
+fn lines_that_were_merged_into_each_other_again_and_again_still_merge_quickly() -> TestResult {
+    let fx = Fixture::new()?;
+    for (width, rounds) in [(3, 40), (2, 3_000)] {
+        let root = fx.commit(&[], &[Edit::Write("f", "0\n"), Edit::Write("gone", "g\n")])?;
+        let mut line = (0..width)
+            .map(|n| fx.commit(&[root], &[Edit::Write("f", &format!("{n} {width}\n"))]))
+            .collect::<TestResult<Vec<_>>>()?;
+        for round in 0..rounds {
+            line = (0..width)
+                .map(|n| {
+                    let mut parents = line.clone();
+                    parents.rotate_left(n);
+                    fx.commit(&parents, &[Edit::Write(&format!("own{n}"), &format!("{round}\n"))])
+                })
+                .collect::<TestResult<Vec<_>>>()?;
+        }
+        let started = std::time::Instant::now();
+        let outcome = ThreeWayMerger::merge_changesets(&fx.engine, &line[0], &line[1])?;
+        assert!(matches!(outcome, MergeOutcome::Conflicted { .. }));
+        assert!(started.elapsed().as_secs() < 20, "{width} lines took {:?}", started.elapsed());
+    }
+    Ok(())
+}
+
 fn apply_to_model(tree: &FlatTree, edits: &BTreeMap<String, Option<u8>>) -> Option<FlatTree> {
     let mut next = tree.clone();
     for (path, edit) in edits {
@@ -169,7 +282,77 @@ fn ancestors(history: &[Vec<usize>], from: usize) -> BTreeSet<usize> {
     seen
 }
 
+fn build(fx: &Fixture, history: &[Vec<usize>]) -> TestResult<Vec<ObjectId>> {
+    let mut ids: Vec<ObjectId> = Vec::new();
+    for (n, parents) in history.iter().enumerate() {
+        let parents: Vec<ObjectId> = parents.iter().map(|p| ids[*p]).collect();
+        ids.push(fx.commit(&parents, &[Edit::Write("f", &format!("{n}\n"))])?);
+    }
+    Ok(ids)
+}
+
+fn hunt(
+    history: &[Vec<usize>],
+    culprit: usize,
+    skipped: &BTreeSet<usize>,
+) -> TestResult<(BisectStep, usize)> {
+    let fx = Fixture::new()?;
+    let ids = build(&fx, history)?;
+    let skipped_ids: Vec<ObjectId> = skipped.iter().filter_map(|n| ids.get(*n)).copied().collect();
+    let mut bad = history.len() - 1;
+    let mut good: Vec<usize> = Vec::new();
+    for tested in 0..=history.len() {
+        let known: Vec<ObjectId> = good.iter().map(|n| ids[*n]).collect();
+        let step = bisect_step(&fx.engine, &known, &ids[bad], &skipped_ids)?;
+        let cleared: BTreeSet<usize> = good.iter().flat_map(|n| ancestors(history, *n)).collect();
+        let suspects = |n: usize| -> BTreeSet<usize> {
+            ancestors(history, n).difference(&cleared).copied().collect()
+        };
+        let all = suspects(bad);
+        let worth = |n: usize| {
+            let count = suspects(n).len();
+            count.min(all.len() - count)
+        };
+        let choices: BTreeSet<usize> =
+            all.iter().copied().filter(|n| *n != bad && !skipped.contains(n)).collect();
+        let BisectStep::Test { changeset, suspects: left } = step else {
+            assert!(all.len() == 1 || choices.is_empty());
+            if let BisectStep::OnlySkippedLeft(left) = &step {
+                assert_eq!(left.iter().collect::<BTreeSet<_>>(), all.iter().map(|n| &ids[*n]).collect());
+                assert!(left.contains(&ids[culprit]));
+            } else {
+                assert_eq!(step, BisectStep::Found(ids[culprit]));
+            }
+            return Ok((step, tested));
+        };
+        let next = ids.iter().position(|id| *id == changeset).ok_or("an unknown change was chosen")?;
+        assert_eq!(left, all.len());
+        assert!(choices.contains(&next));
+        if all.len() <= 64 {
+            assert_eq!(Some(worth(next)), choices.iter().map(|n| worth(*n)).max());
+        }
+        if ancestors(history, next).contains(&culprit) {
+            bad = next;
+        } else {
+            good.push(next);
+        }
+    }
+    Err("the search never ended".into())
+}
+
+#[test]
+fn a_very_long_history_is_searched_in_few_steps() -> TestResult {
+    let history: Vec<Vec<usize>> = (0..8_400usize).map(|n| n.checked_sub(1).into_iter().collect()).collect();
+    for (culprit, skipped) in [(1, BTreeSet::new()), (8_000, (4_200..4_300).collect())] {
+        let (found, tested) = hunt(&history, culprit, &skipped)?;
+        assert!(matches!(found, BisectStep::Found(_)));
+        assert!(tested <= 16, "{tested}");
+    }
+    Ok(())
+}
+
 fn lines(max: usize) -> impl Strategy<Value = Vec<String>> {
+
     prop::collection::vec("[a-d]{0,2}", 0..max)
 }
 
@@ -231,7 +414,20 @@ proptest! {
     }
 
     #[test]
-    fn ancestry_and_merge_bases_match_reachability(history in arb_history(), fresh in any::<bool>()) {
+    fn a_search_always_names_the_change_that_broke_things(
+        history in arb_history(),
+        culprit in any::<prop::sample::Index>(),
+        skipped in prop::collection::btree_set(0usize..40, 0..6),
+    ) {
+        let reachable: Vec<usize> = ancestors(&history, history.len() - 1).into_iter().collect();
+        let culprit = reachable[culprit.index(reachable.len())];
+        let found = hunt(&history, culprit, &skipped);
+        prop_assert!(found.is_ok(), "{:?}", found.err());
+    }
+
+    #[test]
+    fn ancestry_and_merge_bases_match_reachability(
+history in arb_history(), fresh in any::<bool>()) {
         let fx = Fixture::new().map_err(|e| TestCaseError::fail(e.to_string()))?;
         let fail = |e: Box<dyn std::error::Error + Send + Sync>| TestCaseError::fail(e.to_string());
         let mut ids: Vec<ObjectId> = Vec::new();

@@ -1,7 +1,8 @@
 use crate::MergeError;
 use crate::landing::LandingPolicy;
 use crate::stack::{StackShape, StackTrees, as_mutations, newest_of};
-use crate::three_way::{EntryMerge, MergeOptions, PathConflict, merge_entry, virtual_base_tree};
+use crate::three_way::{EntryMerge, MergeOptions, PathConflict, merge_entry};
+use crate::shared_base::SharedBase;
 use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath, validate_safe_symlink_target};
 use oaktree_crypto::{HybridPublicKey, KeyRing, ObjectId};
 use oaktree_derive::{
@@ -133,16 +134,25 @@ impl<'a> Replayer<'a> {
             Err(other) => return Err(other),
         };
         let bases = newest_of(engine, &shape.outside)?;
-        let base_tree = virtual_base_tree(engine, &mut self.stager, &bases)?;
+        let base = SharedBase::of(engine, &mut self.stager, &bases)?;
+        let base_tree = base.tree;
         let (Some(head), Some(last)) = (shape.ids.last().copied(), stack.last()) else {
             return Err(MergeError::InvalidStack("the stack is empty".to_string()));
         };
         let head_tree = trees.of(&head);
-        let brought = as_mutations(TreeManifestEngine::diff_staged(
+        let mut brought = as_mutations(TreeManifestEngine::diff_staged(
             &self.stager,
             base_tree.as_ref(),
             head_tree.as_ref(),
         )?);
+        brought.retain(|path, _| !base.is_unsettled(path));
+        let disputes = base.disputes(&mut self.stager, self.tree.as_ref(), head_tree.as_ref())?;
+        if !disputes.is_empty() {
+            return Ok(Err(StackRejection {
+                conflicts: disputes.into_iter().map(|(conflict, _)| conflict).collect(),
+                reason: None,
+            }));
+        }
         let own = trees.own_paths(&self.stager, changes())?;
         if let Some(path) = brought.keys().find(|path| !own.contains(*path)) {
             return Ok(Err(StackRejection::because(&format!(

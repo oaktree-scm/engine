@@ -1,4 +1,5 @@
 use crate::MergeError;
+use crate::shared_base::{SharedBase, is_at_or_under};
 use crate::text_merge::{
     ConflictHunk, TextMergeOptions, TextMergeResult, merge_text_three_way_opts,
 };
@@ -9,7 +10,7 @@ use oaktree_derive::{
 };
 use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PathConflict {
@@ -241,11 +242,26 @@ impl ThreeWayMerger {
         theirs_tree: &ObjectId,
         lca: Option<ObjectId>,
     ) -> Result<MergeOutcome, MergeError> {
-        let changes = TreeManifestEngine::diff_staged(stager, base_tree, Some(theirs_tree))?;
+        let base = SharedBase::known(base_tree.copied());
+        Self::merge_onto(stager, &base, ours_tree, theirs_tree, lca)
+    }
+
+    pub(crate) fn merge_onto(
+        stager: &mut TreeStager<'_>,
+        shared: &SharedBase,
+        ours_tree: &ObjectId,
+        theirs_tree: &ObjectId,
+        lca: Option<ObjectId>,
+    ) -> Result<MergeOutcome, MergeError> {
+        let disputes = shared.disputes(stager, Some(ours_tree), Some(theirs_tree))?;
+        let (mut conflicts, mut entries): (Vec<_>, Vec<_>) = disputes.into_iter().unzip();
+        let changes =
+            TreeManifestEngine::diff_staged(stager, shared.tree.as_ref(), Some(theirs_tree))?;
         let mut mutations = BTreeMap::new();
-        let mut conflicts = Vec::new();
-        let mut entries = Vec::new();
         for (path, change) in changes {
+            if shared.is_unsettled(&path) {
+                continue;
+            }
             let (base, theirs) = match change {
                 TreeDiffChange::Added(new) => (None, Some(new)),
                 TreeDiffChange::Modified { old, new } => (Some(old), Some(new)),
@@ -269,25 +285,32 @@ impl ThreeWayMerger {
             }
         }
 
-        match stager.apply(Some(*ours_tree), &mutations) {
-            Ok(_) => {}
-            Err(DeriveError::PathCollision(paths)) => {
-                for path in paths {
-                    let ours = stager.file_at(Some(ours_tree), &path)?;
-                    let theirs = stager.file_at(Some(theirs_tree), &path)?;
-                    mutations.retain(|p, _| !p.matches_prefix(&path));
-                    conflicts.push(PathConflict::FileDirectoryCollision { path: path.clone() });
-                    entries.push(ConflictedEntry {
-                        path,
-                        base: None,
-                        ours,
-                        theirs,
-                    });
-                }
-            }
+        let mut collided = match stager.apply(Some(*ours_tree), &mutations) {
+            Ok(_) => BTreeSet::new(),
+            Err(DeriveError::PathCollision(paths)) => paths.into_iter().collect(),
             Err(other) => return Err(other.into()),
+        };
+        for entry in entries.iter().filter(|entry| entry.ours.is_none()) {
+            collided.extend(stager.in_the_way(ours_tree, &entry.path)?);
         }
-
+        if !collided.is_empty() {
+            mutations.retain(|path, _| !is_at_or_under(&collided, path));
+            conflicts.retain(|conflict| !is_at_or_under(&collided, conflict.path()));
+            entries.retain(|entry| !is_at_or_under(&collided, &entry.path));
+            for path in collided {
+                let mut held = stager.files_under(ours_tree, &path)?;
+                let mut wanted = stager.files_under(theirs_tree, &path)?;
+                let names: BTreeSet<RepoPath> =
+                    held.keys().chain(wanted.keys()).cloned().collect();
+                entries.extend(names.into_iter().map(|name| ConflictedEntry {
+                    base: None,
+                    ours: held.remove(&name),
+                    theirs: wanted.remove(&name),
+                    path: name,
+                }));
+                conflicts.push(PathConflict::FileDirectoryCollision { path });
+            }
+        }
         Ok(if conflicts.is_empty() {
             MergeOutcome::Clean {
                 lca,
@@ -341,12 +364,12 @@ impl ThreeWayMerger {
     ) -> Result<MergeOutcome, MergeError> {
         let mut stager = TreeStager::new(engine.cas());
         let bases = engine.merge_bases(ours, theirs)?;
-        let base_tree = virtual_base_tree(engine, &mut stager, &bases)?;
+        let base = SharedBase::of(engine, &mut stager, &bases)?;
         let ours_tree = engine.derive_tree_manifest(ours)?;
         let theirs_tree = engine.derive_tree_manifest(theirs)?;
-        let outcome = Self::merge_trees(
+        let outcome = Self::merge_onto(
             &mut stager,
-            base_tree.as_ref(),
+            &base,
             &ours_tree,
             &theirs_tree,
             bases.first().copied(),
@@ -354,50 +377,6 @@ impl ThreeWayMerger {
         engine.cas().put_batch(&stager.take_pending())?;
         Ok(outcome)
     }
-}
-
-pub(crate) fn virtual_base_tree(
-    engine: &DerivationEngine,
-    stager: &mut TreeStager<'_>,
-    bases: &[ObjectId],
-) -> Result<Option<ObjectId>, MergeError> {
-    let Some((first, rest)) = bases.split_first() else {
-        return Ok(None);
-    };
-    let mut tree = engine.derive_tree_manifest(first)?;
-    let mut merged = *first;
-    for next in rest {
-        let deeper = engine.merge_bases(&merged, next)?;
-        let deeper_tree = virtual_base_tree(engine, stager, &deeper)?;
-        let next_tree = engine.derive_tree_manifest(next)?;
-        let mutations = match ThreeWayMerger::merge_trees(
-            stager,
-            deeper_tree.as_ref(),
-            &tree,
-            &next_tree,
-            None,
-        )? {
-            MergeOutcome::Clean {
-                mutations_from_ours,
-                ..
-            } => mutations_from_ours,
-            MergeOutcome::Conflicted {
-                clean_mutations_from_ours: mut mutations,
-                entries,
-                ..
-            } => {
-                for entry in entries {
-                    if entry.ours.is_some() {
-                        mutations.insert(entry.path, FileMutation::Delete);
-                    }
-                }
-                mutations
-            }
-        };
-        tree = stager.apply(Some(tree), &mutations)?;
-        merged = *next;
-    }
-    Ok(Some(tree))
 }
 
 #[derive(Clone, Copy)]

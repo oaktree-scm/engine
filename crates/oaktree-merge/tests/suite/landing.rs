@@ -1,7 +1,7 @@
 use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, files, landed, single};
 use oaktree_core::RepoPath;
 use oaktree_merge::{
-    LandCandidate, LandOutcome, LandRequest, LandingPolicy, MergeError, PathConflict,
+    LandCandidate, LandOutcome, LandReceipt, LandRequest, LandingPolicy, MergeError, PathConflict,
 };
 use std::sync::Arc;
 
@@ -123,6 +123,19 @@ fn a_stack_lands_whole_or_not_at_all() -> TestResult {
 
     let receipt = landed(fx.coordinator.land(request(vec![first, second]))?)?;
     receipt.verify(&fx.keys.public_key())?;
+    let forgeries: [fn(&mut LandReceipt); 6] = [
+        |r| r.repo_ns.push('x'),
+        |r| r.target_ref.push('x'),
+        |r| r.landed_changeset_id = r.tree_manifest_id,
+        |r| r.tree_manifest_id = r.landed_changeset_id,
+        |r| r.oplog_seq += 1,
+        |r| r.landed_stack.truncate(1),
+    ];
+    for forge in forgeries {
+        let mut forged = receipt.clone();
+        forge(&mut forged);
+        assert!(forged.verify(&fx.keys.public_key()).is_err());
+    }
     assert_eq!(
         receipt
             .landed_stack

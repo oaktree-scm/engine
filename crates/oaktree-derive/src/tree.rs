@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use oaktree_core::{
     CanonicalReader, CanonicalWriter, Changeset, FileMode, FileMutation, MAX_SEGMENT_BYTES, RepoPath,
 };
@@ -99,9 +101,18 @@ pub enum TreeDiffChange {
 
 pub type DerivedRecord = (DerivedSlot, ObjectId, String, ObjectId);
 
+const MOST_ENTRIES_KEPT: usize = 200_000;
+
+#[derive(Default)]
+struct ReadBefore {
+    directories: HashMap<ObjectId, Arc<DirectoryNode>>,
+    entries: usize,
+}
+
 pub struct TreeStager<'a> {
     cas: &'a SegmentCas,
-    directories: HashMap<ObjectId, DirectoryNode>,
+    directories: HashMap<ObjectId, Arc<DirectoryNode>>,
+    read_before: RefCell<ReadBefore>,
     blobs: HashMap<ObjectId, Vec<u8>>,
     pending: Vec<(ObjectKind, Vec<u8>)>,
 }
@@ -111,6 +122,7 @@ impl<'a> TreeStager<'a> {
         Self {
             cas,
             directories: HashMap::new(),
+            read_before: RefCell::default(),
             blobs: HashMap::new(),
             pending: Vec::new(),
         }
@@ -149,11 +161,18 @@ impl<'a> TreeStager<'a> {
         Ok(self.cas.bring(&stored)?)
     }
 
-    pub fn directory(&self, id: &ObjectId) -> Result<DirectoryNode, DeriveError> {
-        match self.directories.get(id) {
-            Some(node) => Ok(node.clone()),
-            None => TreeManifestEngine::load_dir(self.cas, id),
+    pub fn directory(&self, id: &ObjectId) -> Result<Arc<DirectoryNode>, DeriveError> {
+        let mut read = self.read_before.borrow_mut();
+        if let Some(node) = self.directories.get(id).or_else(|| read.directories.get(id)) {
+            return Ok(Arc::clone(node));
         }
+        let node = Arc::new(TreeManifestEngine::load_dir(self.cas, id)?);
+        if read.entries > MOST_ENTRIES_KEPT {
+            *read = ReadBefore::default();
+        }
+        read.entries += node.entries.len();
+        read.directories.insert(*id, Arc::clone(&node));
+        Ok(node)
     }
 
     pub fn entry_at(
@@ -169,8 +188,8 @@ impl<'a> TreeStager<'a> {
             let DirEntry::Subdir { tree_id } = current else {
                 return Ok(None);
             };
-            match self.directory(&tree_id)?.entries.remove(part) {
-                Some(next) => current = next,
+            match self.directory(&tree_id)?.entries.get(part) {
+                Some(next) => current = *next,
                 None => return Ok(None),
             }
         }
@@ -186,6 +205,43 @@ impl<'a> TreeStager<'a> {
             Some(DirEntry::File(file)) => Some(file),
             _ => None,
         })
+    }
+
+    pub fn in_the_way(
+        &self,
+        root: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<RepoPath>, DeriveError> {
+        let mut place = Some(path.clone());
+        while let Some(here) = place {
+            match self.entry_at(Some(root), here.as_str())? {
+                Some(DirEntry::File(_)) if here != *path => return Ok(Some(here)),
+                Some(DirEntry::Subdir { .. }) if here == *path => return Ok(Some(here)),
+                Some(_) => return Ok(None),
+                None => place = here.parent(),
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn files_under(
+        &self,
+        root: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<BTreeMap<RepoPath, FileEntry>, DeriveError> {
+        match self.entry_at(Some(root), path.as_str())? {
+            None => Ok(BTreeMap::new()),
+            Some(DirEntry::File(file)) => Ok(BTreeMap::from([(path.clone(), file)])),
+            Some(DirEntry::Subdir { tree_id }) => {
+                let mut files = BTreeMap::new();
+                for (below, change) in TreeManifestEngine::diff_staged(self, None, Some(&tree_id))? {
+                    if let TreeDiffChange::Added(file) = change {
+                        files.insert(path.join(below.as_str())?, file);
+                    }
+                }
+                Ok(files)
+            }
+        }
     }
 
     pub fn apply(
@@ -212,7 +268,7 @@ impl<'a> TreeStager<'a> {
         let encoded = node.encode_canonical();
         let id = hash_domain(HashDomain::Tree, &encoded);
         if let std::collections::hash_map::Entry::Vacant(slot) = self.directories.entry(id) {
-            slot.insert(node);
+            slot.insert(Arc::new(node));
             self.pending.push((ObjectKind::TreeNode, encoded));
         }
         id
@@ -226,7 +282,7 @@ impl<'a> TreeStager<'a> {
         collisions: &mut Vec<RepoPath>,
     ) -> Result<Option<ObjectId>, DeriveError> {
         let mut dir = match base {
-            Some(id) => self.directory(&id)?,
+            Some(id) => DirectoryNode::clone(&*self.directory(&id)?),
             None => DirectoryNode::default(),
         };
         let mut writes: Vec<(&str, FileEntry)> = Vec::new();
@@ -564,14 +620,19 @@ impl TreeManifestEngine {
                 }
                 let load = |id: Option<ObjectId>| match id {
                     Some(id) => stager.directory(&id),
-                    None => Ok(DirectoryNode::default()),
+                    None => Ok(Arc::default()),
                 };
-                let (mut old, mut new) = (load(old)?.entries, load(new)?.entries);
-                let names: BTreeSet<String> = old.keys().chain(new.keys()).cloned().collect();
+                let (old, new) = (load(old)?, load(new)?);
+                let names: BTreeSet<&String> =
+                    old.entries.keys().chain(new.entries.keys()).collect();
                 for name in names {
-                    let path = RepoPath::new(join_path(&prefix, &name))?;
-                    let (old_file, old_dir) = split_entry(old.remove(&name));
-                    let (new_file, new_dir) = split_entry(new.remove(&name));
+                    let (was, is) = (old.entries.get(name).copied(), new.entries.get(name).copied());
+                    if was == is {
+                        continue;
+                    }
+                    let path = RepoPath::new(join_path(&prefix, name))?;
+                    let (old_file, old_dir) = split_entry(was);
+                    let (new_file, new_dir) = split_entry(is);
                     if old_dir != new_dir && view.enters(&path) {
                         level.push((path.to_string(), old_dir, new_dir));
                     }
