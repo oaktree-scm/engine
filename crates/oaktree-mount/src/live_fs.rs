@@ -221,6 +221,8 @@ impl Live {
         let writes = flags.acc_mode() != OpenAccMode::O_RDONLY || empties;
         if writes {
             self.own_copy(&path, empties)?;
+        } else {
+            self.overlay.fetch_ahead(&path).map_err(bad)?;
         }
         let state = self.overlay.look();
         match self.overlay.find(&state.held, &path).map_err(bad)?.ok_or(Errno::ENOENT)? {

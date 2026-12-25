@@ -2,13 +2,14 @@ use crate::tests::{Any, names, tree};
 use crate::{Becomes, FileStamp, LiveMount, Point, Set, Step, look, own_files, take_step};
 use oaktree_core::{FileMode, RepoPath};
 use oaktree_crypto::ObjectId;
-use oaktree_storage::{SegmentCas, SegmentCasConfig};
+use oaktree_storage::{ObjectSource, Past, RawCasWireFrame, SegmentCas, SegmentCasConfig, StorageError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 struct Yard {
     dir: tempfile::TempDir,
@@ -280,4 +281,117 @@ fn it_behaves_like_an_ordinary_folder() -> Any<()> {
         yard.stop()?;
     }
     Ok(())
+}
+
+struct Far {
+    cas: SegmentCas,
+    asked: AtomicUsize,
+    sent: AtomicUsize,
+    is_away: AtomicBool,
+}
+
+impl ObjectSource for Far {
+    fn fetch(
+        &self,
+        wanted: &[ObjectId],
+        keep: &mut dyn FnMut(&[RawCasWireFrame]) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        if self.is_away.load(Ordering::Relaxed) {
+            return Err(StorageError::Unavailable("no line".to_string()));
+        }
+        self.sent.fetch_add(wanted.len(), Ordering::Relaxed);
+        let frames: Result<Vec<_>, _> = wanted.iter().map(|id| self.cas.get_raw_wire_frame(id)).collect();
+        keep(&frames?)
+    }
+
+    fn past(&self, _: &ObjectId, _: usize) -> Result<Option<Past>, StorageError> {
+        Ok(None)
+    }
+}
+
+impl Far {
+    fn beside(yard: &Yard) -> Any<Arc<Self>> {
+        let far = Arc::new(Self {
+            cas: SegmentCas::open(yard.dir.path().join("far"), SegmentCasConfig::default())?,
+            asked: AtomicUsize::new(0),
+            sent: AtomicUsize::new(0),
+            is_away: AtomicBool::new(false),
+        });
+        yard.cas.upstream().install(Arc::clone(&far) as Arc<dyn ObjectSource>);
+        Ok(far)
+    }
+
+    fn count(&self, work: impl FnOnce() -> Any<()>) -> Any<(usize, usize)> {
+        let (asked, sent) = (self.asked.load(Ordering::Relaxed), self.sent.load(Ordering::Relaxed));
+        work()?;
+        let now = (self.asked.load(Ordering::Relaxed), self.sent.load(Ordering::Relaxed));
+        Ok((now.0 - asked, now.1 - sent))
+    }
+}
+
+#[test]
+fn many_files_of_a_folder_are_fetched_together_and_one_alone() -> Any<()> {
+    let mut yard = Yard::new()?;
+    let far = Far::beside(&yard)?;
+    let at = yard.at();
+    let large = vec![7; 900_000];
+    let mut files: Vec<(String, Vec<u8>)> =
+        (0..600).map(|n| (format!("many/f{n:03}"), format!("{n}").into_bytes())).collect();
+    files.extend((0..60).map(|n| (format!("wide/d{n}/in/f"), b"x".to_vec())));
+    files.push(("many/f300-large".to_string(), large.clone()));
+    let files: Vec<(&str, &[u8], FileMode)> =
+        files.iter().map(|(name, text)| (name.as_str(), text.as_slice(), FILE)).collect();
+    yard.go_to(tree(&far.cas, &files)?, Vec::new())?;
+
+    let read = |n: usize| -> Any<()> {
+        assert_eq!(fs::read_to_string(at.join(format!("many/f{n:03}")))?, n.to_string());
+        Ok(())
+    };
+    let (_, sent) = far.count(|| read(5))?;
+    assert!(sent <= 4, "{sent} objects were sent for one small file");
+    let (asked, sent) = far.count(|| (0..600).try_for_each(read))?;
+    assert!(asked < 30 && sent <= 1200, "{asked} requests and {sent} objects for 600 files");
+    let (_, sent) = far.count(|| {
+        assert_eq!(fs::read(at.join("many/f300-large"))?, large);
+        Ok(())
+    })?;
+    assert!(sent > 1, "a large file was fetched before anyone read it");
+    let (asked, _) = far.count(|| {
+        for name in names(&at.join("wide"))? {
+            assert_eq!(names(&at.join("wide").join(name))?, ["in"]);
+        }
+        Ok(())
+    })?;
+    assert!(asked <= 3, "{asked} requests to look into 60 folders");
+    yard.stop()
+}
+
+#[test]
+fn what_you_wrote_is_there_without_a_line_after_it_landed() -> Any<()> {
+    let mut yard = Yard::new()?;
+    let far = Far::beside(&yard)?;
+    let at = yard.at();
+    let large: Vec<u8> = (0..9_000_000_u32).map(|n| (n % 251) as u8).collect();
+    let files: [(&str, &[u8], FileMode); 3] =
+        [("a", b"mine", FILE), ("d/large", &large, FILE), ("link", b"a", FileMode::Symlink)];
+    yard.go_to(tree(&far.cas, &[("before", b"1", FILE)])?, Vec::new())?;
+    fs::write(at.join("a"), "mine")?;
+    fs::create_dir(at.join("d"))?;
+    fs::write(at.join("d/large"), &large)?;
+    symlink("a", at.join("link"))?;
+    let landed = tree(&far.cas, &files)?;
+    let mut sets = Vec::new();
+    for (name, ..) in files {
+        let expected = FileStamp::at(&own_files(&yard.view()).join(name));
+        sets.push(Set { path: RepoPath::new(name)?, becomes: Becomes::SameBelow, expected });
+    }
+    assert_eq!(yard.go_to(landed, sets)?, []);
+    assert_eq!(names(&own_files(&yard.view()))?, [""; 0]);
+    assert_eq!(names(&at)?, ["a", "d", "link"]);
+    assert_eq!(names(&at.join("d"))?, ["large"]);
+    far.is_away.store(true, Ordering::Relaxed);
+    assert_eq!(fs::read_to_string(at.join("link"))?, "mine");
+    assert!(fs::read(at.join("d/large"))? == large);
+    yard.stop()
 }

@@ -5,13 +5,14 @@ use oaktree_crypto::ObjectId;
 use oaktree_derive::{
     DirEntry, DirectoryNode, FileEntry, TreeManifestEngine, TreeStager, View,
 };
-use oaktree_storage::{SegmentCas, sync_dirs, write_file_atomic};
+use oaktree_storage::{SegmentCas, StorageError, sync_dirs, write_file_atomic};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, FileTimes, Metadata, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::ops::Bound;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,11 @@ const OWN: &str = "own";
 const DRAFTS: &str = "drafts";
 const MOST_LISTINGS: usize = 4096;
 const MOST_TIMES: usize = 100_000;
+const FETCHED_ALONE: usize = 3;
+const MOST_TOGETHER: usize = 256;
+const LARGEST_AHEAD: u64 = 256 << 10;
+const BYTES_AHEAD: u64 = 16 << 20;
+const KEPT_AT_ONCE: u64 = 8 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Point {
@@ -80,6 +86,12 @@ pub(crate) enum Found {
     Below(DirEntry),
 }
 
+#[derive(Default)]
+struct Reading {
+    folder: PathBuf,
+    fetched: usize,
+}
+
 pub(crate) struct Overlay {
     pub cas: Arc<SegmentCas>,
     dir: PathBuf,
@@ -87,6 +99,7 @@ pub(crate) struct Overlay {
     state: RwLock<State>,
     stepping: Mutex<()>,
     drafts: AtomicU64,
+    reading: Mutex<Reading>,
 }
 
 pub(crate) struct Stepped {
@@ -170,6 +183,7 @@ impl Overlay {
             state: RwLock::new(State { held, log }),
             stepping: Mutex::default(),
             drafts: AtomicU64::new(0),
+            reading: Mutex::default(),
         })
     }
 
@@ -252,10 +266,20 @@ impl Overlay {
         if let Some(DirEntry::Subdir { tree_id }) = self.below(held, path)?
             && tree_id != ObjectId::ZERO
         {
+            let mut folders = Vec::new();
             for name in self.listing(&tree_id)?.entries.keys() {
                 if let Some(entry) = self.below(held, &path.join(name))? {
+                    if let DirEntry::Subdir { tree_id } = entry
+                        && folders.len() < MOST_TOGETHER
+                        && !self.listings.contains_key(&tree_id)
+                    {
+                        folders.push(tree_id);
+                    }
                     found.insert(OsString::from(name), Found::Below(entry));
                 }
+            }
+            if let Err(error) = self.cas.bring(&folders) {
+                tracing::debug!(%error, "could not fetch the folders inside one ahead");
             }
         }
         if let Some(own) = if_there(fs::read_dir(self.own(path)))? {
@@ -314,6 +338,84 @@ impl Overlay {
             }
         };
         self.cas.bring_blobs(&[entry.blob_id]).map_err(io::Error::other)
+    }
+
+    pub fn fetch_ahead(&self, path: &Path) -> io::Result<()> {
+        let state = self.look();
+        let Some(Found::Below(DirEntry::File(file))) = self.find(&state.held, path)? else {
+            return Ok(());
+        };
+        if self.cas.contains(&file.blob_id) {
+            return Ok(());
+        }
+        let folder = path.parent().unwrap_or(Path::new(""));
+        {
+            let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+            if reading.folder != folder {
+                *reading = Reading {
+                    folder: folder.to_path_buf(),
+                    fetched: 0,
+                };
+            }
+            reading.fetched += 1;
+            if reading.fetched <= FETCHED_ALONE {
+                return Ok(());
+            }
+        }
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+            return Ok(());
+        };
+        let Some(DirEntry::Subdir { tree_id }) = self.below(&state.held, folder)? else {
+            return Ok(());
+        };
+        let listing = self.listing(&tree_id)?;
+        let mut size = 0;
+        let mut together = vec![file.blob_id];
+        for (name, entry) in listing.entries.range::<str, _>((Bound::Excluded(name), Bound::Unbounded)) {
+            if together.len() >= MOST_TOGETHER || size >= BYTES_AHEAD {
+                break;
+            }
+            if let DirEntry::File(next) = entry
+                && next.size <= LARGEST_AHEAD
+                && !self.cas.contains(&next.blob_id)
+                && self.below(&state.held, &folder.join(name))?.is_some()
+            {
+                size += next.size;
+                together.push(next.blob_id);
+            }
+        }
+        drop(state);
+        if let Err(error) = self.cas.bring_blobs(&together) {
+            tracing::debug!(%error, "could not fetch the files beside one ahead");
+        }
+        Ok(())
+    }
+
+    fn keep_contents(&self, step: &Step) -> Result<(), StorageError> {
+        let mut waiting = Vec::new();
+        let mut size = 0;
+        for set in step.sets.iter().filter(|set| set.becomes == Becomes::SameBelow) {
+            let Some(stamp) = set.expected else {
+                continue;
+            };
+            let own = self.own(Path::new(set.path.as_str()));
+            if stamp.size > KEPT_AT_ONCE {
+                self.cas.put_blob_from(&mut File::open(own)?)?;
+                continue;
+            }
+            let bytes = if stamp.mode == FileMode::Symlink {
+                fs::read_link(own)?.into_os_string().into_encoded_bytes()
+            } else {
+                fs::read(own)?
+            };
+            size += stamp.size;
+            waiting.extend(self.cas.encode_blob(&bytes).1);
+            if size >= KEPT_AT_ONCE {
+                self.cas.put_batch(&std::mem::take(&mut waiting))?;
+                size = 0;
+            }
+        }
+        self.cas.put_batch(&waiting).map(drop)
     }
 
     fn write_out(&self, file: &FileEntry, empty: bool, time: SystemTime, to: &Path) -> io::Result<()> {
@@ -484,6 +586,9 @@ impl Overlay {
         self.entry_in(&next, None)?;
         if let Some(point) = step.below {
             self.listing(&point.tree)?;
+        }
+        if let Err(error) = self.keep_contents(step) {
+            tracing::warn!(%error, "the files that landed will be fetched when they are read again");
         }
         let now = now_ns();
         next.times.extend(changed.iter().map(|path| (path.clone(), now)));
