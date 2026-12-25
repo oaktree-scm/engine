@@ -14,9 +14,7 @@ oaktree-crypto = { path = "../oaktree-crypto" }
 oaktree-derive = { path = "../oaktree-derive" }
 oaktree-storage = { path = "../oaktree-storage" }
 rayon = { workspace = true }
-schemars = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
