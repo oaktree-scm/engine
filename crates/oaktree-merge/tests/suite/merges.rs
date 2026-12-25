@@ -2,8 +2,8 @@ use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, files, landed};
 use oaktree_core::{Changeset, RepoPath};
 use oaktree_crypto::ObjectId;
 use oaktree_merge::{
-    LandCandidate, LandOutcome, LandReceipt, LandRequest, LandingPolicy, MergeError, base_of,
-    touched_paths,
+    LandCandidate, LandOutcome, LandReceipt, LandRequest, LandingPolicy, MergeError, PathConflict,
+    base_of, touched_paths,
 };
 
 fn land_all(fx: &Fixture, ids: &[ObjectId], policy: &LandingPolicy) -> TestResult<LandOutcome> {
@@ -98,6 +98,31 @@ fn a_merge_lands_with_everything_it_joins() -> TestResult {
     assert_eq!(fx.engine.log_for_path(&merge, &path, 10, &|_| false)?, [right, base]);
     let blame = fx.engine.derive_blame(&merge, &path)?;
     assert_eq!(blame.spans[0].origin_changeset, right);
+    Ok(())
+}
+
+#[test]
+fn a_choice_made_differently_in_two_merges_is_shown_as_the_clash_it_is() -> TestResult {
+    let fx = Fixture::new()?;
+    let write = |text: &'static str| [Edit::Write("gone", text), Edit::Write("text", text)];
+    let base = fx.land_edits(&[], &write("start\n"))?;
+    let left = fx.commit(&[base], &write("left\n"))?;
+    let right = fx.commit(&[base], &write("right\n"))?;
+    let one = fx.commit(&[left, right], &[Edit::Remove("gone"), Edit::Write("text", "one\n")])?;
+    let two = fx.commit(&[right, left], &write("two\n"))?;
+    landed(land(&fx, &[left, right, one])?)?;
+    let LandOutcome::Conflicted { conflicts, .. } = land(&fx, &[two])? else {
+        return Err("a choice was undone".into());
+    };
+    let [
+        PathConflict::ModifyDelete { path: gone, modified_in_ours: false },
+        PathConflict::ContentConflict { path: text, hunks },
+    ] = &conflicts[..]
+    else {
+        return Err(format!("{conflicts:?}").into());
+    };
+    assert_eq!((gone.as_str(), text.as_str(), hunks.len()), ("gone", "text", 1));
+    assert_eq!(fx.engine.catalog().get_ref(REPO, MAIN)?, Some(one));
     Ok(())
 }
 
