@@ -450,7 +450,6 @@ impl PreparedStack {
 pub struct Prepared {
     pub stacks: Vec<Result<PreparedStack, StackRejection>>,
     pub objects: Vec<ObjectId>,
-    pub records: Vec<DerivedRecord>,
 }
 
 pub struct LandingTarget<'a> {
@@ -497,10 +496,11 @@ impl LandingCoordinator {
             });
         }
         let (objects, records) = replayer.finish(&staged);
+        let objects = self.engine.cas().put_batch(&objects)?;
+        self.remember(&staged, &records)?;
         Ok(Prepared {
             stacks: results,
-            objects: self.engine.cas().put_batch(&objects)?,
-            records,
+            objects,
         })
     }
 
