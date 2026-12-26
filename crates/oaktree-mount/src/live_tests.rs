@@ -1,8 +1,8 @@
 use crate::tests::{Any, names, tree};
 use crate::{Becomes, FileStamp, LiveMount, Point, Set, Step, look, own_files, take_step};
-use oaktree_core::{FileMode, RepoPath};
+use oaktree_core::{FileMode, RawCasWireFrame, RepoPath};
 use oaktree_crypto::ObjectId;
-use oaktree_storage::{ObjectSource, Past, RawCasWireFrame, SegmentCas, SegmentCasConfig, StorageError};
+use oaktree_storage::{ObjectSource, Past, SegmentCas, SegmentCasConfig, StorageError};
 use rustix::fs::{CWD, FileType, Mode, RenameFlags, mknodat, renameat_with};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};

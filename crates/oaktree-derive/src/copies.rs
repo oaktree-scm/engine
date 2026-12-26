@@ -2,10 +2,9 @@ use crate::derived::{Derived, Made, Plan, Wanted, When};
 use crate::tree::{DirEntry, FileEntry, TreeDiffChange, TreeManifestEngine, TreeStager};
 use crate::{DerivationEngine, DeriveError};
 use oaktree_core::diff::split_lines_bytes;
-use oaktree_core::{Changeset, FileMutation, RepoPath};
+use oaktree_core::{Changeset, Copied, FileMutation, ObjectKind, RepoPath};
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
-use oaktree_storage::{DerivedSlot, ObjectKind, StorageError};
-use serde::{Deserialize, Serialize};
+use oaktree_storage::{DerivedSlot, StorageError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -13,13 +12,6 @@ const LARGEST_COMPARED: u64 = 1024 * 1024;
 const MOST_COMPARISONS: usize = 20_000;
 const MOST_NEIGHBOURS: usize = 200;
 const LEAST_ALIKE: u64 = 50;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Copied {
-    pub source: RepoPath,
-    pub percent_same: u8,
-    pub moved: bool,
-}
 
 pub type Copies = BTreeMap<RepoPath, Copied>;
 

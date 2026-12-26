@@ -1,9 +1,7 @@
 use crate::MergeError;
 use crate::shared_base::{SharedBase, is_at_or_under};
-use crate::text_merge::{
-    ConflictHunk, TextMergeOptions, TextMergeResult, merge_text_three_way_opts,
-};
-use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath};
+use crate::text_merge::{TextMergeOptions, TextMergeResult, merge_text_three_way_opts};
+use oaktree_core::{Changeset, FileMode, FileMutation, PathConflict, RepoPath};
 use oaktree_crypto::{HybridKeypair, ObjectId};
 use oaktree_derive::{
     DerivationEngine, DeriveError, FileEntry, TreeDiffChange, TreeManifestEngine, TreeStager,
@@ -11,74 +9,6 @@ use oaktree_derive::{
 use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PathConflict {
-    ModifyDelete {
-        path: RepoPath,
-        modified_in_ours: bool,
-    },
-    ModeConflict {
-        path: RepoPath,
-        ours_mode: FileMode,
-        theirs_mode: FileMode,
-    },
-    BinaryOrSymlinkConflict {
-        path: RepoPath,
-    },
-    ContentConflict {
-        path: RepoPath,
-        hunks: Vec<ConflictHunk>,
-    },
-    FileDirectoryCollision {
-        path: RepoPath,
-    },
-}
-
-impl PathConflict {
-    pub fn from_the_other_side(self) -> Self {
-        match self {
-            Self::ModifyDelete {
-                path,
-                modified_in_ours,
-            } => Self::ModifyDelete {
-                path,
-                modified_in_ours: !modified_in_ours,
-            },
-            Self::ModeConflict {
-                path,
-                ours_mode,
-                theirs_mode,
-            } => Self::ModeConflict {
-                path,
-                ours_mode: theirs_mode,
-                theirs_mode: ours_mode,
-            },
-            Self::ContentConflict { path, hunks } => Self::ContentConflict {
-                path,
-                hunks: hunks
-                    .into_iter()
-                    .map(|hunk| ConflictHunk {
-                        ours_lines: hunk.theirs_lines,
-                        theirs_lines: hunk.ours_lines,
-                        ..hunk
-                    })
-                    .collect(),
-            },
-            same => same,
-        }
-    }
-
-    pub fn path(&self) -> &RepoPath {
-        match self {
-            Self::ModifyDelete { path, .. }
-            | Self::ModeConflict { path, .. }
-            | Self::BinaryOrSymlinkConflict { path }
-            | Self::ContentConflict { path, .. }
-            | Self::FileDirectoryCollision { path } => path,
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConflictedEntry {

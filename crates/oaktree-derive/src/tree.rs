@@ -2,10 +2,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use oaktree_core::{
-    CanonicalReader, CanonicalWriter, Changeset, CoreError, FileMode, FileMutation, MAX_SEGMENT_BYTES, RepoPath,
+    CanonicalReader, CanonicalWriter, Changeset, CoreError, FileMode, FileMutation,
+    MAX_SEGMENT_BYTES, ObjectKind, RepoPath,
 };
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
-use oaktree_storage::{DerivedSlot, MvccCatalog, ObjectKind, SegmentCas};
+use oaktree_storage::{DerivedSlot, MvccCatalog, SegmentCas};
 use serde::{Deserialize, Serialize};
 use crate::derived::{Derived, Made, Plan, Stage, Wanted, When};
 use crate::{DerivationEngine, DeriveError};

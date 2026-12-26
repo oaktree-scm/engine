@@ -1,9 +1,8 @@
 use crate::MergeError;
 use crate::three_way::{
-    ConflictedEntry, EntryMerge, MergeOptions, MergeOutcome, PathConflict, ThreeWayMerger,
-    merge_entry,
+    ConflictedEntry, EntryMerge, MergeOptions, MergeOutcome, ThreeWayMerger, merge_entry,
 };
-use oaktree_core::RepoPath;
+use oaktree_core::{PathConflict, RepoPath};
 use oaktree_crypto::ObjectId;
 use oaktree_derive::{DerivationEngine, TreeDiffChange, TreeManifestEngine, TreeStager};
 use std::collections::{BTreeSet, HashMap};

@@ -1,11 +1,10 @@
 use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, landed, single};
-use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath};
+use oaktree_core::{Changeset, FileMode, FileMutation, PathConflict, RepoPath};
 use oaktree_crypto::{HybridKeypair, ObjectId};
 use oaktree_derive::TreeStager;
 use oaktree_merge::{
-    LandOutcome, LandingPolicy, MAX_STACK_CHANGESETS, MergeError, PathConflict,
-    REPLAYED_FROM_META_KEY, StackShape, TextMergeOptions, TextMergeResult, has_conflict_markers,
-    merge_text_three_way_opts,
+    LandOutcome, LandingPolicy, MAX_STACK_CHANGESETS, MergeError, REPLAYED_FROM_META_KEY,
+    StackShape, TextMergeOptions, TextMergeResult, has_conflict_markers, merge_text_three_way_opts,
 };
 
 const START: &str = "one\ntwo\nthree\nfour\nfive\n";

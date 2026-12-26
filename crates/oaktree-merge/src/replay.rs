@@ -1,14 +1,17 @@
 use crate::MergeError;
 use crate::landing::LandingPolicy;
 use crate::stack::{StackShape, StackTrees, as_mutations, newest_of};
-use crate::three_way::{EntryMerge, MergeOptions, PathConflict, merge_entry};
+use crate::three_way::{EntryMerge, MergeOptions, merge_entry};
 use crate::shared_base::SharedBase;
-use oaktree_core::{Changeset, FileMode, FileMutation, RepoPath, validate_safe_symlink_target};
+use oaktree_core::{
+    Changeset, FileMode, FileMutation, ObjectKind, PathConflict, Position, RepoPath,
+    validate_safe_symlink_target,
+};
 use oaktree_crypto::{KeyRing, ObjectId};
 use oaktree_derive::{
     DerivationEngine, DeriveError, DerivedRecord, FileEntry, TreeManifestEngine, TreeStager,
 };
-use oaktree_storage::{DerivedSlot, ObjectKind, Position, SegmentCas};
+use oaktree_storage::{DerivedSlot, SegmentCas};
 use std::collections::BTreeMap;
 
 pub const REPLAYED_FROM_META_KEY: &str = "oak.replayed-from";

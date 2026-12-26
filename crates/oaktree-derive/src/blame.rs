@@ -2,29 +2,12 @@ use crate::derived::{Derived, Made, Plan, Stage, Wanted, When};
 use crate::tree::{FileEntry, TreeManifestEngine};
 use crate::{DerivationEngine, DeriveError};
 use oaktree_core::diff::split_lines_bytes;
-use oaktree_core::{Changeset, DiffOp, RepoPath, histogram_diff_lines};
+use oaktree_core::{
+    BlameArtifact, BlameSpan, Changeset, DiffOp, ObjectKind, RepoPath, histogram_diff_lines,
+};
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
-use oaktree_storage::{DerivedSlot, ObjectKind};
-use serde::{Deserialize, Serialize};
+use oaktree_storage::DerivedSlot;
 use std::collections::HashMap;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BlameSpan {
-    pub start_line: usize,
-    pub line_count: usize,
-    pub origin_changeset: ObjectId,
-    pub author: String,
-    pub timestamp_ns: i64,
-    pub origin_start_line: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BlameArtifact {
-    pub path: RepoPath,
-    pub revision: ObjectId,
-    pub total_lines: usize,
-    pub spans: Vec<BlameSpan>,
-}
 
 pub enum BlameBasis {
     Unchanged,

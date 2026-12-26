@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use oaktree_core::{
     CanonicalReader, CanonicalWriter, Changeset, CoreError, FileMutation, MAX_SEGMENT_BYTES,
-    RepoPath,
+    ObjectKind, RepoPath,
 };
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
-use oaktree_storage::{DerivedSlot, ObjectKind, SegmentCas};
+use oaktree_storage::{DerivedSlot, SegmentCas};
 use crate::derived::{Derived, Made, Plan, Stage, Wanted, When};
 use crate::{DerivationEngine, DeriveError, TreeManifestEngine};
 

@@ -2,9 +2,9 @@ use crate::derived::{Derived, Made, Plan, Wanted, When};
 use crate::tree::{DirEntry, DirectoryNode, FileEntry, TreeManifestEngine};
 use crate::trigrams::{holds_all, trigrams};
 use crate::{DerivationEngine, DeriveError};
-use oaktree_core::{CanonicalReader, CanonicalWriter, CoreError, RepoPath};
+use oaktree_core::{CanonicalReader, CanonicalWriter, CoreError, ObjectKind, RepoPath};
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
-use oaktree_storage::{DerivedSlot, ObjectKind};
+use oaktree_storage::DerivedSlot;
 use std::collections::{BTreeSet, HashMap};
 
 const VERSION: u8 = 1;

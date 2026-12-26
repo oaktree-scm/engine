@@ -1,15 +1,6 @@
 use oaktree_core::diff::{line_text, split_lines_bytes};
-use oaktree_core::{DiffOp, histogram_diff_lines};
-use serde::{Deserialize, Serialize};
+use oaktree_core::{ConflictHunk, DiffOp, histogram_diff_lines};
 use std::collections::BTreeMap;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConflictHunk {
-    pub base_start_line: usize,
-    pub base_lines: Vec<String>,
-    pub ours_lines: Vec<String>,
-    pub theirs_lines: Vec<String>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextMergeResult {

@@ -2,10 +2,11 @@ use crate::MergeError;
 use crate::replay::{
     Replayed, Replayer, StackRejection, StagedChangeset, check_files,
 };
-use crate::three_way::PathConflict;
 use dashmap::DashMap;
-use oaktree_core::{Changeset, RepoPath};
-use oaktree_crypto::{HybridPublicKey, HybridSignature, KeyRing, ObjectId};
+use oaktree_core::{
+    Changeset, LAND_RECEIPT_DOMAIN, LandReceipt, LandedChangeset, PathConflict, RepoPath,
+};
+use oaktree_crypto::{HybridSignature, KeyRing, ObjectId};
 use oaktree_derive::{DerivationEngine, DerivedRecord};
 use oaktree_storage::freshness::renew;
 use oaktree_storage::{RefCasRequest, StorageError, Transaction};
@@ -16,7 +17,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-pub const LAND_RECEIPT_DOMAIN: &[u8] = b"oaktree.land.receipt.v2";
 const MAX_REF_RACE_RETRIES: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,51 +75,6 @@ impl std::fmt::Debug for LandRequest {
             .field("target_ref", &self.target_ref)
             .field("changesets", &self.stack.len())
             .finish_non_exhaustive()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LandedChangeset {
-    pub submitted_id: ObjectId,
-    pub landed_id: ObjectId,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LandReceipt {
-    pub repo_ns: String,
-    pub target_ref: String,
-    pub landed_changeset_id: ObjectId,
-    pub landed_stack: Vec<LandedChangeset>,
-    pub tree_manifest_id: ObjectId,
-    pub oplog_seq: u64,
-    pub auto_rebased: bool,
-    pub batch_size: usize,
-    pub server_signature: HybridSignature,
-}
-
-impl LandReceipt {
-    pub fn signing_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(160 + self.landed_stack.len() * 64);
-        for text in [&self.repo_ns, &self.target_ref] {
-            out.extend_from_slice(text.as_bytes());
-            out.push(0);
-        }
-        out.extend_from_slice(self.landed_changeset_id.as_bytes());
-        out.extend_from_slice(self.tree_manifest_id.as_bytes());
-        out.extend_from_slice(&self.oplog_seq.to_le_bytes());
-        for item in &self.landed_stack {
-            out.extend_from_slice(item.submitted_id.as_bytes());
-            out.extend_from_slice(item.landed_id.as_bytes());
-        }
-        out
-    }
-
-    pub fn verify(&self, authority: &HybridPublicKey) -> Result<(), MergeError> {
-        Ok(authority.verify(
-            LAND_RECEIPT_DOMAIN,
-            &self.signing_bytes(),
-            &self.server_signature,
-        )?)
     }
 }
 

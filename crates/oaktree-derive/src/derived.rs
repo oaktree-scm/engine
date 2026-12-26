@@ -7,8 +7,9 @@ use crate::tree::DerivedRecord;
 use crate::{DerivationEngine, DeriveError};
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
+use oaktree_core::ObjectKind;
 use oaktree_crypto::ObjectId;
-use oaktree_storage::{DerivedSlot, ObjectKind, StorageError};
+use oaktree_storage::{DerivedSlot, StorageError};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 

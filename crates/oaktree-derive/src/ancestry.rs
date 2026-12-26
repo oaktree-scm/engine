@@ -1,6 +1,7 @@
 use crate::DeriveError;
+use oaktree_core::Position;
 use oaktree_crypto::ObjectId;
-use oaktree_storage::{MvccCatalog, Position, SegmentCas, StorageError};
+use oaktree_storage::{MvccCatalog, SegmentCas, StorageError};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::{BinaryHeap, HashMap, HashSet};

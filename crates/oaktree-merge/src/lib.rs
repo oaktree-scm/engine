@@ -8,9 +8,8 @@ pub mod three_way;
 
 pub use bisect::{BisectStep, bisect_step};
 pub use landing::{
-    Attachment, LAND_RECEIPT_DOMAIN, LandOutcome, LandReceipt, LandRequest, Landed,
-    LandedChangeset, LandingCoordinator, LandingPolicy, LandingStep, LandingTarget, Prepared,
-    PreparedStack,
+    Attachment, LandOutcome, LandRequest, Landed, LandingCoordinator, LandingPolicy, LandingStep,
+    LandingTarget, Prepared, PreparedStack,
 };
 pub use replay::{
     MAX_STACK_CHANGESETS, REPLAYED_FROM_META_KEY, StackRejection,
@@ -18,11 +17,10 @@ pub use replay::{
 };
 pub use stack::{StackShape, base_of, touched_paths};
 pub use text_merge::{
-    ConflictHunk, TextMergeOptions, TextMergeResult, has_conflict_markers,
-    merge_text_three_way_opts,
+    TextMergeOptions, TextMergeResult, has_conflict_markers, merge_text_three_way_opts,
 };
 pub use three_way::{
-    ConflictedEntry, MergeOutcome, PathConflict, RebaseStackOutcome, Signer, ThreeWayMerger,
+    ConflictedEntry, MergeOutcome, RebaseStackOutcome, Signer, ThreeWayMerger,
     rebase_changeset_stack,
 };
 

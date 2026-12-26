@@ -10,17 +10,15 @@ pub mod trigrams;
 
 use std::collections::{BinaryHeap, HashSet};
 use std::sync::Arc;
-use oaktree_core::RepoPath;
+use oaktree_core::{Position, RepoPath};
 use oaktree_crypto::ObjectId;
-use oaktree_storage::{DerivedSlot, MvccCatalog, Position, SegmentCas, StorageError};
+use oaktree_storage::{DerivedSlot, MvccCatalog, SegmentCas, StorageError};
 
 use ancestry::{Ancestry, AncestryCache};
 use path_history::HistoryOf;
 use tree::TreeOf;
-pub use blame::{BlameArtifact, BlameSpan};
-pub use copies::{Copied, Copies, find_copies, said_by};
+pub use copies::{Copies, find_copies, said_by};
 use derived::{UnderWay, Wanted};
-pub use search::CodeSearchHit;
 pub use tree::{
     DerivedRecord, DirEntry, DirectoryNode, FileEntry, TreeDiffChange, TreeManifestEngine, TreeStager, View,
 };

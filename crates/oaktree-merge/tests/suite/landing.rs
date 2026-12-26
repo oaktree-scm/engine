@@ -1,8 +1,6 @@
 use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, files, landed, single};
-use oaktree_core::RepoPath;
-use oaktree_merge::{
-    LandOutcome, LandReceipt, LandRequest, LandingPolicy, MergeError, PathConflict,
-};
+use oaktree_core::{LandReceipt, PathConflict, RepoPath};
+use oaktree_merge::{LandOutcome, LandRequest, LandingPolicy, MergeError};
 use std::sync::Arc;
 
 #[test]

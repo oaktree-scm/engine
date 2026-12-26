@@ -1,10 +1,10 @@
 use crate::support::{Edit, Fixture, TestResult};
-use oaktree_core::{FileMode, FileMutation, RepoPath};
+use oaktree_core::{FileMode, FileMutation, PathConflict, RepoPath};
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
 use oaktree_derive::{DeriveError, FileEntry, TreeManifestEngine, TreeStager};
 use oaktree_merge::{
-    BisectStep, MergeOutcome, PathConflict, TextMergeOptions, TextMergeResult, ThreeWayMerger,
-    bisect_step, merge_text_three_way_opts,
+    BisectStep, MergeOutcome, TextMergeOptions, TextMergeResult, ThreeWayMerger, bisect_step,
+    merge_text_three_way_opts,
 };
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};

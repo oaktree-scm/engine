@@ -1,10 +1,7 @@
 use crate::support::{Edit, Fixture, MAIN, REPO, TestResult, files, landed};
-use oaktree_core::{Changeset, RepoPath};
+use oaktree_core::{Changeset, LandReceipt, PathConflict, RepoPath};
 use oaktree_crypto::ObjectId;
-use oaktree_merge::{
-    LandOutcome, LandReceipt, LandRequest, LandingPolicy, MergeError, PathConflict,
-    base_of, touched_paths,
-};
+use oaktree_merge::{LandOutcome, LandRequest, LandingPolicy, MergeError, base_of, touched_paths};
 
 fn land_all(fx: &Fixture, ids: &[ObjectId], policy: &LandingPolicy) -> TestResult<LandOutcome> {
     let stack: Vec<Changeset> = ids

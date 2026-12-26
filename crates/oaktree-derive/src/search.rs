@@ -3,25 +3,18 @@ use crate::tree::{DirEntry, FileEntry, TreeManifestEngine, View, directories_cha
 use crate::trigrams::{Filter, trigrams};
 use crate::{DerivationEngine, DeriveError};
 use oaktree_core::diff::{line_text, split_lines_bytes};
-use oaktree_core::{CanonicalReader, CanonicalWriter, CoreError, RepoPath};
+use oaktree_core::{
+    CanonicalReader, CanonicalWriter, CodeSearchHit, CoreError, ObjectKind, RepoPath,
+};
 use oaktree_crypto::{HashDomain, ObjectId, hash_domain};
-use oaktree_storage::{DerivedSlot, ObjectKind, StorageError};
+use oaktree_storage::{DerivedSlot, StorageError};
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 
 const LARGEST_SEARCHED: u64 = 8 * 1024 * 1024;
 const DIRECTORIES_AT_ONCE: usize = 128;
 const FILES_AT_ONCE: usize = 256;
 const VERSION: u8 = 1;
 const MOST_FILES: usize = 1_000_000;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CodeSearchHit {
-    pub path: RepoPath,
-    pub line_number: usize,
-    pub column: usize,
-    pub line_text: String,
-}
 
 enum FileIndex {
     Text(Filter),
