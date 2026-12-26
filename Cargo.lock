@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "oaktree-derive"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dashmap",
  "oaktree-core",
@@ -947,7 +947,7 @@ source = "git+https://github.com/oaktree-scm/guard?tag=v0.1.1#62a013fdaccd46f1e8
 
 [[package]]
 name = "oaktree-merge"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dashmap",
  "oaktree-core",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "oaktree-mount"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dashmap",
  "fuser",
@@ -984,8 +984,8 @@ dependencies = [
 
 [[package]]
 name = "oaktree-storage"
-version = "0.1.1"
-source = "git+https://github.com/oaktree-scm/storage?tag=v0.1.1#924c3cef502407845702069fc86b0295b58e6061"
+version = "0.1.2"
+source = "git+https://github.com/oaktree-scm/storage?tag=v0.1.2#1ccfac33c930426249175ce6472334f3f65bbec2"
 dependencies = [
  "crc32fast",
  "oaktree-core",
