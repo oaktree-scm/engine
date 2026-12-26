@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 
@@ -24,10 +24,10 @@ todo = "deny"
 unimplemented = "deny"
 
 [workspace.dependencies]
-oaktree-core = { git = "https://github.com/oaktree-scm/core", tag = "v0.1.1" }
-oaktree-crypto = { git = "https://github.com/oaktree-scm/core", tag = "v0.1.1" }
-oaktree-guard = { git = "https://github.com/oaktree-scm/guard", tag = "v0.1.1" }
-oaktree-storage = { git = "https://github.com/oaktree-scm/storage", tag = "v0.1.2" }
+oaktree-core = { git = "https://github.com/oaktree-scm/core", tag = "v0.2.0" }
+oaktree-crypto = { git = "https://github.com/oaktree-scm/core", tag = "v0.2.0" }
+oaktree-guard = { git = "https://github.com/oaktree-scm/guard", tag = "v0.2.0" }
+oaktree-storage = { git = "https://github.com/oaktree-scm/storage", tag = "v0.2.0" }
 dashmap = "6.2.1"
 fuser = "0.23.0"
 proptest = "1.12.0"

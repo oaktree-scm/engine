@@ -883,8 +883,8 @@ dependencies = [
 
 [[package]]
 name = "oaktree-core"
-version = "0.1.1"
-source = "git+https://github.com/oaktree-scm/core?tag=v0.1.1#6026df21e054b69f955143eacb8ffa8e9a810810"
+version = "0.2.0"
+source = "git+https://github.com/oaktree-scm/core?tag=v0.2.0#3abdae9f3d9685b73bef365897d1efd3037dee3f"
 dependencies = [
  "oaktree-crypto",
  "oaktree-guard",
@@ -897,8 +897,8 @@ dependencies = [
 
 [[package]]
 name = "oaktree-crypto"
-version = "0.1.1"
-source = "git+https://github.com/oaktree-scm/core?tag=v0.1.1#6026df21e054b69f955143eacb8ffa8e9a810810"
+version = "0.2.0"
+source = "git+https://github.com/oaktree-scm/core?tag=v0.2.0#3abdae9f3d9685b73bef365897d1efd3037dee3f"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "oaktree-derive"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "dashmap",
  "oaktree-core",
@@ -942,12 +942,12 @@ dependencies = [
 
 [[package]]
 name = "oaktree-guard"
-version = "0.1.1"
-source = "git+https://github.com/oaktree-scm/guard?tag=v0.1.1#62a013fdaccd46f1e86f7c46938a633e96239b17"
+version = "0.2.0"
+source = "git+https://github.com/oaktree-scm/guard?tag=v0.2.0#4b2a74c2380f4f1bcce5cddfc680b21689086155"
 
 [[package]]
 name = "oaktree-merge"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "dashmap",
  "oaktree-core",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "oaktree-mount"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "dashmap",
  "fuser",
@@ -984,8 +984,8 @@ dependencies = [
 
 [[package]]
 name = "oaktree-storage"
-version = "0.1.2"
-source = "git+https://github.com/oaktree-scm/storage?tag=v0.1.2#1ccfac33c930426249175ce6472334f3f65bbec2"
+version = "0.2.0"
+source = "git+https://github.com/oaktree-scm/storage?tag=v0.2.0#3536a8697618d02d6deae39e80f63c589926001e"
 dependencies = [
  "crc32fast",
  "oaktree-core",
@@ -993,7 +993,6 @@ dependencies = [
  "rayon",
  "redb",
  "rustix",
- "schemars",
  "serde",
  "serde_json",
  "thiserror",
